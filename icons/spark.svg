@@ -1,0 +1,5 @@
+<!-- SVG | icons/spark.svg | Monochrome Spark provider icon -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M12 2l2.6 6.4L21 11l-6.4 2.6L12 20l-2.6-6.4L3 11l6.4-2.6L12 2z" />
+  <path d="M19 3v4M17 5h4" />
+</svg>

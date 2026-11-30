@@ -1,0 +1,550 @@
+// TypeScript | src/server/store.ts | Plugin state store over bb.storage.kv with bridge-data config and 0600 secrets mirroring
+
+import type { PluginKvStorage } from "@get-bb/plugin-sdk";
+import {
+  readBridgeConfig,
+  readBridgeSecrets,
+  resolveBridgeDataDir,
+  writeBridgeConfig,
+  writeBridgeSecrets,
+} from "../shared/bridge-storage.ts";
+import {
+  DEFAULT_ICON_NAME,
+  resolveEffectiveIconTint,
+  type ColorPresetId,
+  type ProviderIconName,
+} from "../shared/palette.ts";
+import {
+  DEFAULT_REQUEST_TIMEOUT_SEC,
+  MAX_CACHED_MODELS,
+  createDefaultVerificationState,
+  createEmptyPluginSecrets,
+  createEmptyPluginState,
+  persistedPluginStateSchema,
+  type PersistedPluginSecrets,
+  type PersistedPluginState,
+  type ProviderVerificationState,
+  type ProxyLastTest,
+  type StoredProviderConfig,
+  type StoredProxyConfig,
+  type StoredProxyCredential,
+} from "../shared/schemas.ts";
+import {
+  buildAuthenticatedProxyUrl,
+  generateProxyId,
+  maskApiKey,
+  normalizeBaseUrl,
+  sanitizeProxyUrl,
+} from "../shared/secret-utils.ts";
+import type { ProviderView, ProxyView } from "./rpc-contract.ts";
+
+export const KV_STATE_KEY = "state:v1";
+
+export interface PluginStoreOptions {
+  kv: PluginKvStorage;
+  bbDataDir: string;
+  pluginId: string;
+}
+
+export interface CreateProviderParams {
+  id: string;
+  displayName: string;
+  baseUrl: string;
+  apiKey?: string;
+  proxyId?: string | null;
+  defaultModel?: string | null;
+  requestTimeoutSec?: number;
+  enabled?: boolean;
+}
+
+export interface UpdateProviderParams {
+  displayName?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  proxyId?: string | null;
+  defaultModel?: string | null;
+  requestTimeoutSec?: number;
+  enabled?: boolean;
+  iconName?: ProviderIconName;
+  iconColorId?: ColorPresetId | null;
+}
+
+export interface CreateProxyParams {
+  name: string;
+  url: string;
+  username?: string;
+  password?: string;
+  enabled?: boolean;
+}
+
+export interface UpdateProxyParams {
+  name?: string;
+  url?: string;
+  username?: string;
+  password?: string;
+  clearAuth?: boolean;
+  enabled?: boolean;
+}
+
+function normalizeOptionalModel(model: string | null | undefined): string | null {
+  if (typeof model !== "string") return null;
+  const trimmed = model.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export class PluginStore {
+  private readonly kv: PluginKvStorage;
+  readonly bridgeDataDir: string;
+  readonly pluginId: string;
+  private state: PersistedPluginState = createEmptyPluginState();
+  private secrets: PersistedPluginSecrets = createEmptyPluginSecrets();
+
+  constructor(options: PluginStoreOptions) {
+    this.kv = options.kv;
+    this.pluginId = options.pluginId;
+    this.bridgeDataDir = resolveBridgeDataDir(options.bbDataDir, options.pluginId);
+  }
+
+  async init(): Promise<void> {
+    const kvRaw = await this.kv.get<unknown>(KV_STATE_KEY);
+    const kvParsed = persistedPluginStateSchema.safeParse(kvRaw);
+
+    if (kvParsed.success) {
+      this.state = kvParsed.data;
+    } else {
+      let diskState: PersistedPluginState | null = null;
+      try {
+        diskState = readBridgeConfig(this.bridgeDataDir);
+      } catch {
+        diskState = null;
+      }
+      this.state = diskState ?? createEmptyPluginState();
+      await this.kv.set(KV_STATE_KEY, this.state);
+    }
+
+    try {
+      this.secrets = readBridgeSecrets(this.bridgeDataDir);
+    } catch {
+      this.secrets = createEmptyPluginSecrets();
+    }
+
+    writeBridgeConfig(this.bridgeDataDir, this.state);
+  }
+
+  private async persistState(): Promise<void> {
+    const validated = persistedPluginStateSchema.parse(this.state);
+    this.state = validated;
+    await this.kv.set(KV_STATE_KEY, validated);
+    writeBridgeConfig(this.bridgeDataDir, validated);
+  }
+
+  private persistSecrets(): void {
+    writeBridgeSecrets(this.bridgeDataDir, this.secrets);
+  }
+
+  getProviders(): readonly StoredProviderConfig[] {
+    return this.state.providers;
+  }
+
+  getProvider(id: string): StoredProviderConfig | undefined {
+    return this.state.providers.find((item) => item.id === id);
+  }
+
+  getProviderApiKey(id: string): string | null {
+    const raw = this.secrets.providerKeys[id];
+    if (typeof raw !== "string" || raw.trim().length === 0) {
+      return null;
+    }
+    return raw;
+  }
+
+  getProxies(): readonly StoredProxyConfig[] {
+    return this.state.proxies;
+  }
+
+  getProxy(id: string): StoredProxyConfig | undefined {
+    return this.state.proxies.find((item) => item.id === id);
+  }
+
+  getProxyCredential(id: string): StoredProxyCredential | null {
+    const cred = this.secrets.proxyCredentials[id];
+    if (!cred) return null;
+    if (!cred.username && !cred.password) return null;
+    return cred;
+  }
+
+  getLinkedProviders(proxyId: string): StoredProviderConfig[] {
+    return this.state.providers.filter((provider) => provider.proxyId === proxyId);
+  }
+
+  resolveProxyUrlForRequest(
+    proxyId: string | null | undefined,
+    options?: { allowDisabled?: boolean },
+  ): string | null {
+    if (!proxyId) return null;
+    const proxy = this.getProxy(proxyId);
+    if (!proxy) return null;
+    if (!proxy.enabled && !options?.allowDisabled) return null;
+    const cred = this.getProxyCredential(proxy.id);
+    return buildAuthenticatedProxyUrl(proxy.url, cred);
+  }
+
+  async createProvider(params: CreateProviderParams): Promise<StoredProviderConfig> {
+    const now = new Date().toISOString();
+    const normalizedBaseUrl = normalizeBaseUrl(params.baseUrl);
+    const provider: StoredProviderConfig = {
+      id: params.id,
+      displayName: params.displayName.trim(),
+      baseUrl: normalizedBaseUrl,
+      proxyId: params.proxyId ?? null,
+      defaultModel: normalizeOptionalModel(params.defaultModel),
+      requestTimeoutSec: params.requestTimeoutSec ?? DEFAULT_REQUEST_TIMEOUT_SEC,
+      enabled: params.enabled ?? true,
+      iconName: DEFAULT_ICON_NAME,
+      iconColorId: null,
+      verification: createDefaultVerificationState(),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.state.providers.push(provider);
+    await this.persistState();
+
+    const trimmedKey = params.apiKey?.trim() ?? "";
+    if (trimmedKey.length > 0) {
+      this.secrets.providerKeys[provider.id] = trimmedKey;
+      this.persistSecrets();
+    }
+
+    return provider;
+  }
+
+  async rollbackProvider(id: string): Promise<void> {
+    const prevLen = this.state.providers.length;
+    this.state.providers = this.state.providers.filter((item) => item.id !== id);
+    if (this.state.providers.length !== prevLen) {
+      await this.persistState();
+    }
+    if (Object.prototype.hasOwnProperty.call(this.secrets.providerKeys, id)) {
+      delete this.secrets.providerKeys[id];
+      this.persistSecrets();
+    }
+  }
+
+  async updateProvider(
+    id: string,
+    patch: UpdateProviderParams,
+  ): Promise<StoredProviderConfig | null> {
+    const idx = this.state.providers.findIndex((item) => item.id === id);
+    if (idx === -1) return null;
+
+    const current = this.state.providers[idx]!;
+    const updated: StoredProviderConfig = {
+      ...current,
+      displayName:
+        patch.displayName !== undefined ? patch.displayName.trim() : current.displayName,
+      baseUrl: patch.baseUrl !== undefined ? normalizeBaseUrl(patch.baseUrl) : current.baseUrl,
+      proxyId: patch.proxyId !== undefined ? patch.proxyId : current.proxyId,
+      defaultModel:
+        patch.defaultModel !== undefined
+          ? normalizeOptionalModel(patch.defaultModel)
+          : current.defaultModel,
+      requestTimeoutSec:
+        patch.requestTimeoutSec !== undefined
+          ? patch.requestTimeoutSec
+          : current.requestTimeoutSec,
+      enabled: patch.enabled !== undefined ? patch.enabled : current.enabled,
+      iconName: patch.iconName !== undefined ? patch.iconName : current.iconName,
+      iconColorId:
+        patch.iconColorId !== undefined ? patch.iconColorId : current.iconColorId,
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.state.providers[idx] = updated;
+    await this.persistState();
+
+    let secretsDirty = false;
+    if (patch.clearApiKey) {
+      if (Object.prototype.hasOwnProperty.call(this.secrets.providerKeys, id)) {
+        delete this.secrets.providerKeys[id];
+        secretsDirty = true;
+      }
+    } else if (patch.apiKey !== undefined) {
+      const trimmed = patch.apiKey.trim();
+      if (trimmed.length > 0) {
+        this.secrets.providerKeys[id] = trimmed;
+        secretsDirty = true;
+      }
+    }
+    if (secretsDirty) {
+      this.persistSecrets();
+    }
+
+    return updated;
+  }
+
+  async toggleProvider(id: string, enabled: boolean): Promise<StoredProviderConfig | null> {
+    return this.updateProvider(id, { enabled });
+  }
+
+  async deleteProvider(id: string): Promise<boolean> {
+    const idx = this.state.providers.findIndex((item) => item.id === id);
+    if (idx === -1) return false;
+
+    this.state.providers.splice(idx, 1);
+    await this.persistState();
+
+    if (Object.prototype.hasOwnProperty.call(this.secrets.providerKeys, id)) {
+      delete this.secrets.providerKeys[id];
+      this.persistSecrets();
+    }
+
+    return true;
+  }
+
+  async updateProviderVerification(
+    id: string,
+    verification: ProviderVerificationState,
+    autoColorId?: ColorPresetId | null,
+  ): Promise<StoredProviderConfig | null> {
+    const idx = this.state.providers.findIndex((item) => item.id === id);
+    if (idx === -1) return null;
+
+    const current = this.state.providers[idx]!;
+    const boundedModels = verification.cachedModels.slice(0, MAX_CACHED_MODELS);
+    const nextColorId =
+      current.iconColorId !== null
+        ? current.iconColorId
+        : autoColorId ?? current.iconColorId;
+
+    const updated: StoredProviderConfig = {
+      ...current,
+      iconColorId: nextColorId,
+      verification: {
+        ...verification,
+        cachedModels: boundedModels,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.state.providers[idx] = updated;
+    await this.persistState();
+    return updated;
+  }
+
+  async setProviderAppearance(
+    id: string,
+    iconName: ProviderIconName,
+    iconColorId: ColorPresetId,
+  ): Promise<StoredProviderConfig | null> {
+    return this.updateProvider(id, { iconName, iconColorId });
+  }
+
+  async createProxy(params: CreateProxyParams): Promise<StoredProxyConfig> {
+    const sanitized = sanitizeProxyUrl(params.url);
+    const id = generateProxyId(this.state.proxies.map((proxy) => proxy.id));
+    const now = new Date().toISOString();
+
+    const proxy: StoredProxyConfig = {
+      id,
+      name: params.name.trim(),
+      url: sanitized.cleanUrl,
+      protocol: sanitized.protocol,
+      enabled: params.enabled ?? true,
+      lastTest: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const resolvedUsername =
+      params.username !== undefined
+        ? params.username
+        : sanitized.extractedUsername ?? "";
+    const resolvedPassword =
+      params.password !== undefined
+        ? params.password
+        : sanitized.extractedPassword ?? "";
+
+    this.state.proxies.push(proxy);
+    await this.persistState();
+
+    if (resolvedUsername.length > 0 || resolvedPassword.length > 0) {
+      this.secrets.proxyCredentials[proxy.id] = {
+        username: resolvedUsername,
+        password: resolvedPassword,
+      };
+      this.persistSecrets();
+    }
+
+    return proxy;
+  }
+
+  async updateProxy(
+    id: string,
+    patch: UpdateProxyParams,
+  ): Promise<{ proxy: StoredProxyConfig; affectedProviderIds: string[] } | null> {
+    const idx = this.state.proxies.findIndex((item) => item.id === id);
+    if (idx === -1) return null;
+
+    const current = this.state.proxies[idx]!;
+    const sanitized = patch.url !== undefined ? sanitizeProxyUrl(patch.url) : null;
+
+    const updated: StoredProxyConfig = {
+      ...current,
+      name: patch.name !== undefined ? patch.name.trim() : current.name,
+      url: sanitized ? sanitized.cleanUrl : current.url,
+      protocol: sanitized ? sanitized.protocol : current.protocol,
+      enabled: patch.enabled !== undefined ? patch.enabled : current.enabled,
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.state.proxies[idx] = updated;
+    await this.persistState();
+
+    let secretsDirty = false;
+    if (patch.clearAuth) {
+      if (Object.prototype.hasOwnProperty.call(this.secrets.proxyCredentials, id)) {
+        delete this.secrets.proxyCredentials[id];
+        secretsDirty = true;
+      }
+    } else {
+      const existing = this.secrets.proxyCredentials[id];
+      const incomingUser =
+        patch.username !== undefined
+          ? patch.username
+          : sanitized?.extractedUsername !== null && sanitized?.extractedUsername !== undefined
+            ? sanitized.extractedUsername
+            : undefined;
+      const incomingPass =
+        patch.password !== undefined
+          ? patch.password
+          : sanitized?.extractedPassword !== null && sanitized?.extractedPassword !== undefined
+            ? sanitized.extractedPassword
+            : undefined;
+
+      if (incomingUser !== undefined || incomingPass !== undefined) {
+        const nextUser = incomingUser !== undefined ? incomingUser : existing?.username ?? "";
+        const nextPass = incomingPass !== undefined ? incomingPass : existing?.password ?? "";
+        if (nextUser.length === 0 && nextPass.length === 0) {
+          if (Object.prototype.hasOwnProperty.call(this.secrets.proxyCredentials, id)) {
+            delete this.secrets.proxyCredentials[id];
+            secretsDirty = true;
+          }
+        } else {
+          this.secrets.proxyCredentials[id] = {
+            username: nextUser,
+            password: nextPass,
+          };
+          secretsDirty = true;
+        }
+      }
+    }
+
+    if (secretsDirty) {
+      this.persistSecrets();
+    }
+
+    const affectedProviderIds = this.getLinkedProviders(id).map((provider) => provider.id);
+    return { proxy: updated, affectedProviderIds };
+  }
+
+  async deleteProxy(id: string): Promise<{ unboundProviderIds: string[] } | null> {
+    const idx = this.state.proxies.findIndex((item) => item.id === id);
+    if (idx === -1) return null;
+
+    const now = new Date().toISOString();
+    const unboundProviderIds: string[] = [];
+    this.state.providers = this.state.providers.map((provider) => {
+      if (provider.proxyId === id) {
+        unboundProviderIds.push(provider.id);
+        return {
+          ...provider,
+          proxyId: null,
+          updatedAt: now,
+        };
+      }
+      return provider;
+    });
+
+    this.state.proxies.splice(idx, 1);
+    await this.persistState();
+
+    if (Object.prototype.hasOwnProperty.call(this.secrets.proxyCredentials, id)) {
+      delete this.secrets.proxyCredentials[id];
+      this.persistSecrets();
+    }
+
+    return { unboundProviderIds };
+  }
+
+  async updateProxyLastTest(
+    id: string,
+    lastTest: ProxyLastTest,
+  ): Promise<StoredProxyConfig | null> {
+    const idx = this.state.proxies.findIndex((item) => item.id === id);
+    if (idx === -1) return null;
+
+    const current = this.state.proxies[idx]!;
+    const updated: StoredProxyConfig = {
+      ...current,
+      lastTest,
+      updatedAt: new Date().toISOString(),
+    };
+    this.state.proxies[idx] = updated;
+    await this.persistState();
+    return updated;
+  }
+
+  toProviderView(
+    provider: StoredProviderConfig,
+    registrationError: string | null = null,
+  ): ProviderView {
+    const apiKey = this.getProviderApiKey(provider.id);
+    const proxy = provider.proxyId ? this.getProxy(provider.proxyId) ?? null : null;
+    return {
+      id: provider.id,
+      displayName: provider.displayName,
+      baseUrl: provider.baseUrl,
+      proxyId: provider.proxyId,
+      proxyName: proxy ? proxy.name : null,
+      proxyEnabled: proxy ? proxy.enabled : null,
+      defaultModel: provider.defaultModel,
+      requestTimeoutSec: provider.requestTimeoutSec,
+      enabled: provider.enabled,
+      iconName: provider.iconName,
+      iconColorId: provider.iconColorId,
+      iconTint: resolveEffectiveIconTint(provider),
+      apiKeySet: apiKey !== null,
+      apiKeyHint: maskApiKey(apiKey),
+      verification: provider.verification,
+      registrationError,
+      createdAt: provider.createdAt,
+      updatedAt: provider.updatedAt,
+    };
+  }
+
+  toProxyView(proxy: StoredProxyConfig): ProxyView {
+    const cred = this.getProxyCredential(proxy.id);
+    const linkedProviders = this.getLinkedProviders(proxy.id).map((provider) => ({
+      id: provider.id,
+      displayName: provider.displayName,
+      enabled: provider.enabled,
+    }));
+
+    return {
+      id: proxy.id,
+      name: proxy.name,
+      url: proxy.url,
+      protocol: proxy.protocol,
+      enabled: proxy.enabled,
+      hasAuth: cred !== null,
+      username: cred && cred.username.length > 0 ? cred.username : null,
+      passwordSet: cred !== null && cred.password.length > 0,
+      linkedProviders,
+      lastTest: proxy.lastTest,
+      createdAt: proxy.createdAt,
+      updatedAt: proxy.updatedAt,
+    };
+  }
+}

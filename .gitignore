@@ -1,0 +1,9 @@
+node_modules/
+dist/
+bridge-data/
+secrets.json
+.env
+.env.*
+*.log
+*.zip
+.DS_Store
