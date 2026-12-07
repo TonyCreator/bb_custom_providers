@@ -8,7 +8,11 @@ import {
 import { OpenAiHttpError, type OpenAiClient } from "../shared/openai-client.ts";
 import { COLOR_PALETTE, ICON_NAMES, pickAutoColorId } from "../shared/palette.ts";
 import { testProxy, type TestProxyInput, type TestProxyOutput } from "../shared/proxy-transport.ts";
-import { DEFAULT_REQUEST_TIMEOUT_SEC, MAX_CACHED_MODELS } from "../shared/schemas.ts";
+import {
+  DEFAULT_CLIENT_PROFILE,
+  DEFAULT_REQUEST_TIMEOUT_SEC,
+  MAX_CACHED_MODELS,
+} from "../shared/schemas.ts";
 import {
   buildAuthenticatedProxyUrl,
   sanitizeProxyUrl,
@@ -114,6 +118,8 @@ export function createRpcHandlers(
         defaultModel: input.defaultModel ?? null,
         requestTimeoutSec: input.requestTimeoutSec,
         enabled: input.enabled,
+        apiMode: input.apiMode,
+        clientProfile: input.clientProfile,
       });
 
       try {
@@ -160,6 +166,8 @@ export function createRpcHandlers(
         defaultModel: input.defaultModel,
         requestTimeoutSec: input.requestTimeoutSec,
         enabled: input.enabled,
+        apiMode: input.apiMode,
+        clientProfile: input.clientProfile,
         iconName: input.iconName,
         iconColorId: input.iconColorId,
       });
@@ -250,6 +258,8 @@ export function createRpcHandlers(
       const proxyUrl = store.resolveProxyUrlForRequest(effectiveProxyId);
       const timeoutSec =
         input.requestTimeoutSec ?? existing?.requestTimeoutSec ?? DEFAULT_REQUEST_TIMEOUT_SEC;
+      const effectiveClientProfile =
+        input.clientProfile ?? existing?.clientProfile ?? DEFAULT_CLIENT_PROFILE;
 
       const startedAt = Date.now();
       const shouldPersist = Boolean(existing && input.persistResult !== false);
@@ -260,6 +270,7 @@ export function createRpcHandlers(
           apiKey: effectiveApiKey,
           proxyUrl,
           timeoutMs: timeoutSec * 1000,
+          clientProfile: effectiveClientProfile,
         });
 
         const latencyMs = Date.now() - startedAt;

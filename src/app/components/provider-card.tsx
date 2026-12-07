@@ -126,6 +126,16 @@ export function ProviderCard({
               )}
 
               <span className="rounded-md bg-muted/60 px-2 py-0.5">
+                {provider.apiMode === "responses" ? "Responses API" : "Chat Completions"}
+              </span>
+
+              {provider.clientProfile !== "generic" && (
+                <span className="rounded-md bg-violet-500/15 px-2 py-0.5 text-violet-700 dark:text-violet-300">
+                  Профиль: {provider.clientProfile === "codex" ? "Codex CLI" : "OpenCode"}
+                </span>
+              )}
+
+              <span className="rounded-md bg-muted/60 px-2 py-0.5">
                 Таймаут: {provider.requestTimeoutSec} с
               </span>
             </div>

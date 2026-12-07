@@ -5,7 +5,9 @@ import { z } from "zod";
 import {
   MAX_REQUEST_TIMEOUT_SEC,
   MIN_REQUEST_TIMEOUT_SEC,
+  apiModeInputSchema,
   baseUrlSchema,
+  clientProfileInputSchema,
   colorPresetIdSchema,
   displayNameSchema,
   iconTintSchema,
@@ -37,6 +39,8 @@ export const providerViewSchema = z.object({
   iconName: providerIconNameSchema,
   iconColorId: colorPresetIdSchema.nullable(),
   iconTint: iconTintSchema,
+  apiMode: apiModeInputSchema,
+  clientProfile: clientProfileInputSchema,
   apiKeySet: z.boolean(),
   apiKeyHint: z.string().nullable(),
   verification: providerVerificationStateSchema,
@@ -133,6 +137,8 @@ export const rpcContract = defineRpcContract({
         .max(MAX_REQUEST_TIMEOUT_SEC)
         .optional(),
       enabled: z.boolean().optional(),
+      apiMode: apiModeInputSchema.optional(),
+      clientProfile: clientProfileInputSchema.optional(),
     }),
     output: z.object({
       provider: providerViewSchema,
@@ -156,6 +162,8 @@ export const rpcContract = defineRpcContract({
       enabled: z.boolean().optional(),
       iconName: providerIconNameSchema.optional(),
       iconColorId: colorPresetIdSchema.nullable().optional(),
+      apiMode: apiModeInputSchema.optional(),
+      clientProfile: clientProfileInputSchema.optional(),
     }),
     output: z.object({
       provider: providerViewSchema,
@@ -192,6 +200,7 @@ export const rpcContract = defineRpcContract({
         .max(MAX_REQUEST_TIMEOUT_SEC)
         .optional(),
       persistResult: z.boolean().optional(),
+      clientProfile: clientProfileInputSchema.optional(),
     }),
     output: testProviderResultSchema,
   },

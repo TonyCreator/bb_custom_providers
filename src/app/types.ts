@@ -15,10 +15,13 @@ import type {
   IconTint,
   ProviderIconName,
 } from "../shared/palette.ts";
+import type { ApiMode, ClientProfile } from "../shared/schemas.ts";
 
 export type CustomProvidersRpcContract = typeof rpcContract;
 
 export type {
+  ApiMode,
+  ClientProfile,
   ColorPreset,
   ColorPresetId,
   IconTint,

@@ -13,6 +13,7 @@ import { ProvidersTab } from "./providers-tab.tsx";
 import { ProxiesTab } from "./proxies-tab.tsx";
 import { stripUndefinedJson } from "./rpc-utils.ts";
 import type {
+  ClientProfile,
   ColorPresetId,
   CustomProvidersRpcContract,
   PluginStateResponse,
@@ -93,6 +94,8 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         defaultModel: data.defaultModel,
         requestTimeoutSec: data.requestTimeoutSec,
         enabled: data.enabled,
+        apiMode: data.apiMode,
+        clientProfile: data.clientProfile,
       }),
     );
     await loadState();
@@ -111,6 +114,8 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         defaultModel: data.defaultModel,
         requestTimeoutSec: data.requestTimeoutSec,
         enabled: data.enabled,
+        apiMode: data.apiMode,
+        clientProfile: data.clientProfile,
       }),
     );
     await loadState();
@@ -134,6 +139,7 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
     proxyId?: string | null;
     requestTimeoutSec?: number;
     persistResult?: boolean;
+    clientProfile?: ClientProfile;
   }) => {
     const result = await rpc.call("test_provider", stripUndefinedJson(input));
     if (input.id && input.persistResult !== false) {

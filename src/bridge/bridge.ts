@@ -461,6 +461,8 @@ export function createCustomProvidersBridge(
             proxyUrl: runtime.proxyUrl,
             timeoutMs: runtime.requestTimeoutMs,
             signal: controller.signal,
+            clientProfile: runtime.provider.clientProfile,
+            sessionId: threadId,
           });
           model = discovered[0]?.id ?? null;
           if (discovered[0]?.contextWindow) {
@@ -555,6 +557,9 @@ export function createCustomProvidersBridge(
           apiKey: runtime.apiKey,
           proxyUrl: runtime.proxyUrl,
           model,
+          apiMode: runtime.provider.apiMode,
+          clientProfile: runtime.provider.clientProfile,
+          sessionId: threadId,
           messages: requestMessages,
           tools: openAiTools,
           reasoningEffort: session.reasoningLevel,
@@ -899,6 +904,7 @@ export function createCustomProvidersBridge(
             apiKey: runtime.apiKey,
             proxyUrl: runtime.proxyUrl,
             timeoutMs: runtime.requestTimeoutMs,
+            clientProfile: runtime.provider.clientProfile,
           });
           io.sendResult(request.id, {
             models: mapModelsToAvailable(

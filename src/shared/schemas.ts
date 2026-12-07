@@ -75,6 +75,20 @@ export const rawProxyUrlSchema = z
 export const providerIconNameSchema = z.enum(ICON_NAMES);
 export const colorPresetIdSchema = z.enum(COLOR_PRESET_IDS);
 
+// Wire format for chat traffic: classic /chat/completions or the Responses API.
+export const API_MODE_IDS = ["chat", "responses"] as const;
+export type ApiMode = (typeof API_MODE_IDS)[number];
+export const DEFAULT_API_MODE: ApiMode = "chat";
+export const apiModeSchema = z.enum(API_MODE_IDS).default(DEFAULT_API_MODE);
+export const apiModeInputSchema = z.enum(API_MODE_IDS);
+
+// Client fingerprint for gateways that accept only whitelisted coding CLIs.
+export const CLIENT_PROFILE_IDS = ["generic", "codex", "opencode"] as const;
+export type ClientProfile = (typeof CLIENT_PROFILE_IDS)[number];
+export const DEFAULT_CLIENT_PROFILE: ClientProfile = "generic";
+export const clientProfileSchema = z.enum(CLIENT_PROFILE_IDS).default(DEFAULT_CLIENT_PROFILE);
+export const clientProfileInputSchema = z.enum(CLIENT_PROFILE_IDS);
+
 export const iconTintSchema = z.object({
   light: z.string().min(1),
   dark: z.string().min(1),
@@ -108,6 +122,8 @@ export const storedProviderConfigSchema = z.object({
   enabled: z.boolean(),
   iconName: providerIconNameSchema,
   iconColorId: colorPresetIdSchema.nullable(),
+  apiMode: apiModeSchema,
+  clientProfile: clientProfileSchema,
   verification: providerVerificationStateSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -123,6 +139,8 @@ export interface StoredProviderConfig {
   enabled: boolean;
   iconName: ProviderIconName;
   iconColorId: ColorPresetId | null;
+  apiMode: ApiMode;
+  clientProfile: ClientProfile;
   verification: ProviderVerificationState;
   createdAt: string;
   updatedAt: string;

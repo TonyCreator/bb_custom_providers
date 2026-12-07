@@ -1,7 +1,13 @@
 // TypeScript | src/app/components/provider-form.tsx | Modal form for creating or editing a custom provider with inline connection test
 
 import { useState, type FormEvent } from "react";
-import type { ProviderView, ProxyView, TestProviderResult } from "../types.ts";
+import type {
+  ApiMode,
+  ClientProfile,
+  ProviderView,
+  ProxyView,
+  TestProviderResult,
+} from "../types.ts";
 
 export interface ProviderFormSubmitData {
   id?: string;
@@ -13,6 +19,8 @@ export interface ProviderFormSubmitData {
   defaultModel: string | null;
   requestTimeoutSec: number;
   enabled: boolean;
+  apiMode: ApiMode;
+  clientProfile: ClientProfile;
 }
 
 export interface ProviderFormProps {
@@ -28,6 +36,7 @@ export interface ProviderFormProps {
     clearApiKey?: boolean;
     proxyId: string | null;
     requestTimeoutSec: number;
+    clientProfile?: ClientProfile;
   }) => Promise<TestProviderResult>;
   onClose: () => void;
 }
@@ -99,6 +108,10 @@ export function ProviderForm({
     String(initial?.requestTimeoutSec ?? 120),
   );
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
+  const [apiMode, setApiMode] = useState<ApiMode>(initial?.apiMode ?? "chat");
+  const [clientProfile, setClientProfile] = useState<ClientProfile>(
+    initial?.clientProfile ?? "generic",
+  );
 
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestProviderResult | null>(null);
@@ -130,6 +143,7 @@ export function ProviderForm({
         clearApiKey,
         proxyId: proxyId || null,
         requestTimeoutSec: timeoutNum,
+        clientProfile,
       });
       setTestResult(res);
       if (res.ok && res.models.length > 0) {
@@ -177,6 +191,8 @@ export function ProviderForm({
         defaultModel: defaultModel.trim() || null,
         requestTimeoutSec: timeoutNum,
         enabled,
+        apiMode,
+        clientProfile,
       });
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
@@ -308,6 +324,43 @@ export function ProviderForm({
                 </option>
               ))}
             </select>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                API mode
+              </label>
+              <select
+                value={apiMode}
+                onChange={(e) => setApiMode(e.target.value as ApiMode)}
+                className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              >
+                <option value="chat">Chat Completions (/chat/completions)</option>
+                <option value="responses">Responses API (/responses)</option>
+              </select>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Шлюзы, отключившие chat/completions, требуют Responses API.
+              </p>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                Client profile
+              </label>
+              <select
+                value={clientProfile}
+                onChange={(e) => setClientProfile(e.target.value as ClientProfile)}
+                className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              >
+                <option value="generic">Generic (обычный OpenAI-клиент)</option>
+                <option value="codex">Codex CLI</option>
+                <option value="opencode">OpenCode</option>
+              </select>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Заголовки клиента для шлюзов с белым списком.
+              </p>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

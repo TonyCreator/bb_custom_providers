@@ -15,12 +15,16 @@ import {
   type ProviderIconName,
 } from "../shared/palette.ts";
 import {
+  DEFAULT_API_MODE,
+  DEFAULT_CLIENT_PROFILE,
   DEFAULT_REQUEST_TIMEOUT_SEC,
   MAX_CACHED_MODELS,
   createDefaultVerificationState,
   createEmptyPluginSecrets,
   createEmptyPluginState,
   persistedPluginStateSchema,
+  type ApiMode,
+  type ClientProfile,
   type PersistedPluginSecrets,
   type PersistedPluginState,
   type ProviderVerificationState,
@@ -55,6 +59,8 @@ export interface CreateProviderParams {
   defaultModel?: string | null;
   requestTimeoutSec?: number;
   enabled?: boolean;
+  apiMode?: ApiMode;
+  clientProfile?: ClientProfile;
 }
 
 export interface UpdateProviderParams {
@@ -68,6 +74,8 @@ export interface UpdateProviderParams {
   enabled?: boolean;
   iconName?: ProviderIconName;
   iconColorId?: ColorPresetId | null;
+  apiMode?: ApiMode;
+  clientProfile?: ClientProfile;
 }
 
 export interface CreateProxyParams {
@@ -200,6 +208,8 @@ export class PluginStore {
       proxyId: params.proxyId ?? null,
       defaultModel: normalizeOptionalModel(params.defaultModel),
       requestTimeoutSec: params.requestTimeoutSec ?? DEFAULT_REQUEST_TIMEOUT_SEC,
+      apiMode: params.apiMode ?? DEFAULT_API_MODE,
+      clientProfile: params.clientProfile ?? DEFAULT_CLIENT_PROFILE,
       enabled: params.enabled ?? true,
       iconName: DEFAULT_ICON_NAME,
       iconColorId: null,
@@ -255,6 +265,9 @@ export class PluginStore {
           ? patch.requestTimeoutSec
           : current.requestTimeoutSec,
       enabled: patch.enabled !== undefined ? patch.enabled : current.enabled,
+      apiMode: patch.apiMode !== undefined ? patch.apiMode : current.apiMode,
+      clientProfile:
+        patch.clientProfile !== undefined ? patch.clientProfile : current.clientProfile,
       iconName: patch.iconName !== undefined ? patch.iconName : current.iconName,
       iconColorId:
         patch.iconColorId !== undefined ? patch.iconColorId : current.iconColorId,
@@ -515,6 +528,8 @@ export class PluginStore {
       iconName: provider.iconName,
       iconColorId: provider.iconColorId,
       iconTint: resolveEffectiveIconTint(provider),
+      apiMode: provider.apiMode,
+      clientProfile: provider.clientProfile,
       apiKeySet: apiKey !== null,
       apiKeyHint: maskApiKey(apiKey),
       verification: provider.verification,
