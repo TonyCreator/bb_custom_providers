@@ -50,9 +50,12 @@ describe("stripUndefinedJson", () => {
       id: undefined,
       displayName: "OpenAI Proxy",
       baseUrl: "https://api.openai.com/v1",
+      apiMode: "responses",
       apiKey: undefined,
       proxyId: null,
       defaultModel: null,
+      contextWindow: null,
+      discoverModels: true,
       requestTimeoutSec: 120,
       enabled: true,
     };

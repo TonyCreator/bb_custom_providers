@@ -2,7 +2,15 @@
 
 import { experimental_Icon as BbIcon } from "@get-bb/plugin-sdk/app";
 import { detectBrandLogo, getBrandLogoByIconName } from "../../shared/palette.ts";
-import { resolveThemeTint, useIsDarkTheme, type ProviderView } from "../types.ts";
+import { resolveThemeTint, useIsDarkTheme, type ApiMode, type ProviderView } from "../types.ts";
+import { iconRef } from "./brand-icons.tsx";
+
+const API_MODE_LABELS: Record<ApiMode, string> = {
+  auto: "Auto-detect",
+  "chat-completions": "Chat Completions",
+  responses: "Responses API",
+  "anthropic-messages": "Anthropic Messages",
+};
 
 export interface ProviderCardProps {
   pluginId: string;
@@ -82,7 +90,7 @@ export function ProviderCard({
             title={brandMeta ? `Логотип: ${brandMeta.label}` : `Иконка: ${provider.iconName}`}
           >
             <BbIcon
-              name={`${pluginId}/${provider.iconName}`}
+              name={iconRef(pluginId, provider.iconName)}
               className="h-5 w-5"
               aria-hidden="true"
             />
@@ -109,6 +117,16 @@ export function ProviderCard({
             </div>
 
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span className="rounded-md bg-muted/60 px-2 py-0.5 font-medium text-foreground/85">
+                {API_MODE_LABELS[provider.apiMode]}
+              </span>
+
+              {provider.clientProfile === "codex" ? (
+                <span className="rounded-md bg-violet-500/15 px-2 py-0.5 text-violet-700 dark:text-violet-300">
+                  Codex CLI headers
+                </span>
+              ) : null}
+
               <span className="rounded-md bg-muted/60 px-2 py-0.5">
                 {provider.apiKeySet ? `Ключ: ${provider.apiKeyHint ?? "задан"}` : "Без API-ключа"}
               </span>
@@ -140,13 +158,19 @@ export function ProviderCard({
                 </span>
               )}
 
+              {Object.keys(provider.modelProviderRouting ?? {}).length > 0 && (
+                <span className="rounded-md bg-violet-500/15 px-2 py-0.5 text-violet-700 dark:text-violet-300">
+                  Маршрутов: {Object.keys(provider.modelProviderRouting).length}
+                </span>
+              )}
+
               <span className="rounded-md bg-muted/60 px-2 py-0.5">
-                {provider.apiMode === "responses" ? "Responses API" : "Chat Completions"}
+                Context: {provider.contextWindow !== null ? provider.contextWindow.toLocaleString("en-US") : "Auto"}
               </span>
 
-              {provider.clientProfile !== "generic" && (
-                <span className="rounded-md bg-violet-500/15 px-2 py-0.5 text-violet-700 dark:text-violet-300">
-                  Профиль: {provider.clientProfile === "codex" ? "Codex CLI" : "OpenCode"}
+              {!provider.discoverModels && (
+                <span className="rounded-md bg-muted/60 px-2 py-0.5">
+                  Discover models: off
                 </span>
               )}
 

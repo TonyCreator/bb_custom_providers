@@ -476,7 +476,7 @@ describe("Responses API transport", () => {
       fs.writeFileSync(path.join(tmp, "config.json"), JSON.stringify(legacyConfig, null, 2), "utf8");
       const parsed = readBridgeConfig(tmp);
       assert.ok(parsed);
-      assert.equal(parsed.providers[0]!.apiMode, "chat");
+      assert.equal(parsed.providers[0]!.apiMode, "chat-completions");
       assert.equal(parsed.providers[0]!.clientProfile, "generic");
       assert.equal(apiModeInputSchema.safeParse(null).success, false);
     } finally {

@@ -30,6 +30,7 @@ import type {
   OpenRouterRouting,
   OpenRouterRoutingMode,
   OpenRouterSortId,
+  ProviderRouting,
   VoiceLanguage,
 } from "../shared/schemas.ts";
 
@@ -51,6 +52,7 @@ export type {
   OpenRouterSortId,
   PluginStateResponse,
   ProviderIconName,
+  ProviderRouting,
   ProviderSpeedSummary,
   ProviderView,
   ProxyView,

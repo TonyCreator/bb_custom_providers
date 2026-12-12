@@ -25,6 +25,7 @@ import {
   createDefaultVerificationState,
   createEmptyPluginSecrets,
   createEmptyPluginState,
+  normalizeModelProviderRouting,
   normalizeOpenRouterRouting,
   persistedPluginStateSchema,
   type ApiMode,
@@ -34,6 +35,7 @@ import {
   type PersistedPluginSecrets,
   type PersistedPluginState,
   type ProviderVerificationState,
+  type ProviderRouting,
   type ProxyLastTest,
   type StoredProviderConfig,
   type StoredProxyConfig,
@@ -61,15 +63,17 @@ export interface CreateProviderParams {
   id: string;
   displayName: string;
   baseUrl: string;
+  apiMode?: ApiMode;
+  clientProfile?: ClientProfile;
   apiKey?: string;
   proxyId?: string | null;
   defaultModel?: string | null;
+  modelProviderRouting?: Record<string, ProviderRouting>;
+  contextWindow?: number | null;
+  discoverModels?: boolean;
   requestTimeoutSec?: number;
   enabled?: boolean;
-  apiMode?: ApiMode;
-  clientProfile?: ClientProfile;
   tokenBudget?: number | null;
-  contextWindow?: number | null;
   voiceModel?: string | null;
   voiceFallbackModels?: readonly string[];
   voiceLanguage?: VoiceLanguage;
@@ -80,19 +84,21 @@ export interface CreateProviderParams {
 export interface UpdateProviderParams {
   displayName?: string;
   baseUrl?: string;
+  apiMode?: ApiMode;
+  clientProfile?: ClientProfile;
   apiKey?: string;
   clearApiKey?: boolean;
   proxyId?: string | null;
   defaultModel?: string | null;
+  modelProviderRouting?: Record<string, ProviderRouting>;
+  contextWindow?: number | null;
+  discoverModels?: boolean;
   requestTimeoutSec?: number;
   enabled?: boolean;
   iconName?: ProviderIconName;
   iconColorId?: ColorPresetId | null;
   iconSource?: IconSource;
-  apiMode?: ApiMode;
-  clientProfile?: ClientProfile;
   tokenBudget?: number | null;
-  contextWindow?: number | null;
   voiceModel?: string | null;
   voiceFallbackModels?: readonly string[];
   voiceLanguage?: VoiceLanguage;
@@ -279,13 +285,15 @@ export class PluginStore {
       id: params.id,
       displayName: params.displayName.trim(),
       baseUrl: normalizedBaseUrl,
-      proxyId: params.proxyId ?? null,
-      defaultModel: normalizeOptionalModel(params.defaultModel),
-      requestTimeoutSec: params.requestTimeoutSec ?? DEFAULT_REQUEST_TIMEOUT_SEC,
       apiMode: params.apiMode ?? DEFAULT_API_MODE,
       clientProfile: params.clientProfile ?? DEFAULT_CLIENT_PROFILE,
-      tokenBudget: params.tokenBudget ?? null,
+      proxyId: params.proxyId ?? null,
+      defaultModel: normalizeOptionalModel(params.defaultModel),
+      modelProviderRouting: normalizeModelProviderRouting(params.modelProviderRouting),
       contextWindow: params.contextWindow ?? null,
+      discoverModels: params.discoverModels ?? true,
+      requestTimeoutSec: params.requestTimeoutSec ?? DEFAULT_REQUEST_TIMEOUT_SEC,
+      tokenBudget: params.tokenBudget ?? null,
       voiceModel: normalizeOptionalModel(params.voiceModel),
       voiceFallbackModels: normalizeVoiceFallbackModels(params.voiceFallbackModels),
       voiceLanguage: params.voiceLanguage ?? DEFAULT_VOICE_LANGUAGE,
@@ -367,26 +375,32 @@ export class PluginStore {
       ...current,
       displayName: nextDisplayName,
       baseUrl: nextBaseUrl,
+      apiMode: patch.apiMode !== undefined ? patch.apiMode : current.apiMode,
+      clientProfile:
+        patch.clientProfile !== undefined ? patch.clientProfile : current.clientProfile,
       proxyId: patch.proxyId !== undefined ? patch.proxyId : current.proxyId,
       defaultModel:
         patch.defaultModel !== undefined
           ? normalizeOptionalModel(patch.defaultModel)
           : current.defaultModel,
+      modelProviderRouting:
+        patch.modelProviderRouting !== undefined
+          ? normalizeModelProviderRouting(patch.modelProviderRouting)
+          : current.modelProviderRouting,
+      contextWindow:
+        patch.contextWindow !== undefined ? patch.contextWindow : current.contextWindow,
+      discoverModels:
+        patch.discoverModels !== undefined ? patch.discoverModels : current.discoverModels,
       requestTimeoutSec:
         patch.requestTimeoutSec !== undefined
           ? patch.requestTimeoutSec
           : current.requestTimeoutSec,
       enabled: patch.enabled !== undefined ? patch.enabled : current.enabled,
-      apiMode: patch.apiMode !== undefined ? patch.apiMode : current.apiMode,
-      clientProfile:
-        patch.clientProfile !== undefined ? patch.clientProfile : current.clientProfile,
       iconName: nextIconName,
       iconColorId: nextIconColorId,
       iconSource: nextIconSource,
       tokenBudget:
         patch.tokenBudget !== undefined ? patch.tokenBudget : current.tokenBudget,
-      contextWindow:
-        patch.contextWindow !== undefined ? patch.contextWindow : current.contextWindow,
       voiceModel:
         patch.voiceModel !== undefined
           ? normalizeOptionalModel(patch.voiceModel)
@@ -683,20 +697,22 @@ export class PluginStore {
       id: provider.id,
       displayName: provider.displayName,
       baseUrl: provider.baseUrl,
+      apiMode: provider.apiMode,
+      clientProfile: provider.clientProfile,
       proxyId: provider.proxyId,
       proxyName: proxy ? proxy.name : null,
       proxyEnabled: proxy ? proxy.enabled : null,
       defaultModel: provider.defaultModel,
+      modelProviderRouting: provider.modelProviderRouting ?? {},
+      contextWindow: provider.contextWindow,
+      discoverModels: provider.discoverModels ?? true,
       requestTimeoutSec: provider.requestTimeoutSec,
       enabled: provider.enabled,
       iconName: provider.iconName,
       iconColorId: provider.iconColorId,
       iconTint: resolveEffectiveIconTint(provider),
-      apiMode: provider.apiMode,
-      clientProfile: provider.clientProfile,
-      tokenBudget: provider.tokenBudget,
-      contextWindow: provider.contextWindow,
-      voiceModel: provider.voiceModel,
+      tokenBudget: provider.tokenBudget ?? null,
+      voiceModel: provider.voiceModel ?? null,
       voiceFallbackModels: [...(provider.voiceFallbackModels ?? [])],
       voiceLanguage: provider.voiceLanguage ?? DEFAULT_VOICE_LANGUAGE,
       voicePrompt: provider.voicePrompt ?? null,

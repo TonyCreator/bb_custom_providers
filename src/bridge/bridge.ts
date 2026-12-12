@@ -1,6 +1,7 @@
 // TypeScript | src/bridge/bridge.ts | JSON-RPC 2.0 Provider Bridge with SSE streaming, workspace tools, and dynamicTools
 
 import crypto from "node:crypto";
+import { performance } from "node:perf_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -59,6 +60,8 @@ import {
 import { budgetWindow } from "../shared/usage-windows.ts";
 import { writeContextUsage } from "../shared/context-usage.ts";
 import { isOpenRouterBaseUrl } from "../shared/openrouter-catalog.ts";
+import { REQUEST_METRICS_KIND } from "../shared/request-metrics.ts";
+import { resolveModelProviderRouting } from "../shared/schemas.ts";
 import { readRuntimeProvider } from "./runtime-config.ts";
 import { SessionStore, type BridgeSessionRecord } from "./session-store.ts";
 import {
@@ -438,7 +441,6 @@ export function createCustomProvidersBridge(
         timeoutMs: runtime.requestTimeoutMs,
         signal,
         clientProfile: runtime.provider.clientProfile as never,
-        sessionId: threadId,
       });
       const match = models.find((entry) => entry.id === model) ?? models.find((entry) => entry.contextWindow);
       const size = match?.contextWindow ?? null;
@@ -542,26 +544,30 @@ export function createCustomProvidersBridge(
       });
       sessions.persist(session);
 
-      let cachedModelContextWindow: number | null = null;
+      const initialRuntime = readRuntimeProvider(options.getBridgeDataDir(), session.providerId);
+      let cachedModelContextWindow: number | null = initialRuntime.provider.contextWindow ?? null;
 
       for (let iteration = 0; iteration < MAX_TOOL_ITERATIONS; iteration += 1) {
         if (controller.signal.aborted) break;
 
         const runtime = readRuntimeProvider(options.getBridgeDataDir(), session.providerId);
+        if (runtime.provider.contextWindow !== null) {
+          cachedModelContextWindow = runtime.provider.contextWindow;
+        }
 
         let model = session.model ?? runtime.provider.defaultModel;
-        if (!model) {
+        if (!model && runtime.provider.discoverModels) {
           const discovered = await openAiClient.listModels({
             baseUrl: runtime.provider.baseUrl,
             apiKey: runtime.apiKey,
             proxyUrl: runtime.proxyUrl,
+            apiMode: runtime.provider.apiMode,
+            clientProfile: runtime.provider.clientProfile,
             timeoutMs: runtime.requestTimeoutMs,
             signal: controller.signal,
-            clientProfile: runtime.provider.clientProfile,
-            sessionId: threadId,
           });
           model = discovered[0]?.id ?? null;
-          if (discovered[0]?.contextWindow) {
+          if (cachedModelContextWindow === null && discovered[0]?.contextWindow) {
             cachedModelContextWindow = discovered[0].contextWindow;
           }
         }
@@ -572,12 +578,17 @@ export function createCustomProvidersBridge(
         }
 
         if (cachedModelContextWindow === null) {
-          // The endpoint's own window wins; the manual field is the fallback
-          // for endpoints that report nothing.
           cachedModelContextWindow =
-            (await resolveContextWindow(runtime, model, controller.signal, threadId)) ??
+            contextWindowCache.get(`${runtime.provider.id}:${model}`) ??
             runtime.provider.contextWindow;
         }
+
+        const perModelRouting = resolveModelProviderRouting(runtime.provider, model);
+        const providerRouting =
+          perModelRouting ??
+          (isOpenRouterBaseUrl(runtime.provider.baseUrl)
+            ? runtime.provider.openRouterRouting
+            : undefined);
 
         const systemParts: string[] = [];
         if (session.instructions && session.instructions.trim()) {
@@ -661,20 +672,22 @@ export function createCustomProvidersBridge(
           ]);
         };
 
+        // One interval per API invocation, including prefill, hidden reasoning,
+        // tool-argument generation and transport. Never include tool execution.
+        const requestClock = performance.now();
+        let firstTokenMs: number | null = null;
         const completion = await openAiClient.streamChatCompletion({
           baseUrl: runtime.provider.baseUrl,
           apiKey: runtime.apiKey,
           proxyUrl: runtime.proxyUrl,
-          model,
           apiMode: runtime.provider.apiMode,
           clientProfile: runtime.provider.clientProfile,
           sessionId: threadId,
+          model,
+          providerRouting,
           messages: requestMessages,
           tools: openAiTools,
           reasoningEffort: session.reasoningLevel,
-          providerRouting: isOpenRouterBaseUrl(runtime.provider.baseUrl)
-            ? runtime.provider.openRouterRouting
-            : undefined,
           timeoutMs: runtime.requestTimeoutMs,
           signal: controller.signal,
           onResponseHeaders: (headers) => {
@@ -683,6 +696,10 @@ export function createCustomProvidersBridge(
           },
           onEvent: (event) => {
             if (controller.signal.aborted) return;
+            if (firstTokenMs === null && (
+              (event.type === "reasoning_delta" || event.type === "text_delta") && event.text.length > 0 ||
+              event.type === "tool_call_delta" && Boolean(event.argumentsDelta)
+            )) firstTokenMs = performance.now() - requestClock;
             if (event.type === "reasoning_delta") {
               if (!reasoningItemId) {
                 itemSeq += 1;
@@ -737,6 +754,7 @@ export function createCustomProvidersBridge(
           },
         });
 
+        const requestDurationMs = performance.now() - requestClock;
         closeReasoningIfOpen();
         closeMessageIfOpen(controller.signal.aborted ? "interrupted" : "completed");
 
@@ -752,7 +770,7 @@ export function createCustomProvidersBridge(
           firstTokenAt,
           endedAt: Date.now(),
           outputTokens: completion.usage?.outputTokens ?? estimateTokens(messageText),
-          reasoningTokens: 0,
+          reasoningTokens: completion.usage?.reasoningOutputTokens ?? 0,
           estimated: completion.usage === null,
           chars: visibleChars,
           text: messageText,
@@ -774,12 +792,40 @@ export function createCustomProvidersBridge(
 
         const contextSize = cachedModelContextWindow ?? runtime.provider.contextWindow ?? null;
 
+        if (!controller.signal.aborted) {
+          emitDeltas(threadId, [
+            {
+              kind: "extension.state",
+              extensionKind: REQUEST_METRICS_KIND,
+              payload: {
+                version: 1,
+                requestId: `${turnId}-request-${iteration}`,
+                providerId: session.providerId,
+                providerTurnId: turnId,
+                model,
+                startedAt: requestStartedAt,
+                completedAt: Date.now(),
+                durationMs: requestDurationMs,
+                ttftMs: firstTokenMs,
+                timingSource: "client-request",
+                usage: completion.usage
+                  ? {
+                      ...completion.usage,
+                      reasoningOutputTokens: completion.usage.reasoningOutputTokens ?? 0,
+                    }
+                  : null,
+              },
+            },
+          ]);
+        }
+
         if (completion.usage) {
           const lastBreakdown: ThreadEventTokenUsageBreakdown = {
             inputTokens: completion.usage.inputTokens,
-            cachedInputTokens: completion.usage.cachedInputTokens,
+            // Core requires a numeric field. The extension preserves unknown (null).
+            cachedInputTokens: completion.usage.cachedInputTokens ?? 0,
             outputTokens: completion.usage.outputTokens,
-            reasoningOutputTokens: 0,
+            reasoningOutputTokens: completion.usage.reasoningOutputTokens ?? 0,
             totalTokens: completion.usage.totalTokens,
           };
           totalUsage = addTokenUsage(totalUsage, lastBreakdown);
@@ -1063,13 +1109,25 @@ export function createCustomProvidersBridge(
         }
 
         const runtime = readRuntimeProvider(options.getBridgeDataDir(), providerId);
+        if (!runtime.provider.discoverModels) {
+          io.sendResult(request.id, {
+            models: mapModelsToAvailable(
+              [],
+              runtime.provider.displayName,
+              runtime.provider.defaultModel,
+            ),
+            selectedOnlyModels: [],
+          });
+          return;
+        }
         try {
           const models = await openAiClient.listModels({
             baseUrl: runtime.provider.baseUrl,
             apiKey: runtime.apiKey,
             proxyUrl: runtime.proxyUrl,
-            timeoutMs: runtime.requestTimeoutMs,
+            apiMode: runtime.provider.apiMode,
             clientProfile: runtime.provider.clientProfile,
+            timeoutMs: runtime.requestTimeoutMs,
           });
           for (const entry of models) {
             contextWindowCache.set(`${providerId}:${entry.id}`, entry.contextWindow ?? null);

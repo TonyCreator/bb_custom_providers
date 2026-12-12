@@ -355,7 +355,7 @@ describe("OpenRouter provider routing", () => {
       });
 
       const configOnDisk = readBridgeConfig(store.bridgeDataDir);
-      assert.equal(configOnDisk?.providers[0]?.openRouterRouting.mode, "only");
+      assert.equal(configOnDisk?.providers[0]?.openRouterRouting?.mode, "only");
 
       const client = createInProcessBridgeClient(store.bridgeDataDir);
       const fullPerm = {
@@ -538,10 +538,15 @@ describe("OpenRouter provider routing", () => {
       });
 
       assert.equal(seenStreamParams.length, 1);
-      assert.deepEqual(buildOpenRouterProviderParams(seenStreamParams[0]!.providerRouting), {
-        only: ["google-vertex"],
-        allow_fallbacks: false,
-      });
+      assert.deepEqual(
+        buildOpenRouterProviderParams(
+          seenStreamParams[0]!.providerRouting as Parameters<typeof buildOpenRouterProviderParams>[0],
+        ),
+        {
+          only: ["google-vertex"],
+          allow_fallbacks: false,
+        },
+      );
     } finally {
       await closeHttp(server.server);
       fs.rmSync(tmp, { recursive: true, force: true });

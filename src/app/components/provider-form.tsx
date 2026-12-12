@@ -1,4 +1,4 @@
-// TypeScript | src/app/components/provider-form.tsx | Modal form for creating or editing a custom provider with inline connection test
+// TypeScript | src/app/components/provider-form.tsx | Modal form for creating or editing a custom provider with API mode, context, discovery, and inline connection test
 
 import { experimental_Icon as BbIcon } from "@get-bb/plugin-sdk/app";
 import { useState, type FormEvent } from "react";
@@ -23,6 +23,7 @@ import {
   type ClientProfile,
   type FetchOpenRouterCatalogResult,
   type OpenRouterRouting,
+  type ProviderRouting,
   type ProviderView,
   type ProxyView,
   type TestProviderResult,
@@ -33,16 +34,18 @@ export interface ProviderFormSubmitData {
   id?: string;
   displayName: string;
   baseUrl: string;
+  apiMode: ApiMode;
+  clientProfile: ClientProfile;
   apiKey?: string;
   clearApiKey?: boolean;
   proxyId: string | null;
   defaultModel: string | null;
+  modelProviderRouting: Record<string, ProviderRouting>;
+  contextWindow: number | null;
+  discoverModels: boolean;
   requestTimeoutSec: number;
   enabled: boolean;
-  apiMode: ApiMode;
-  clientProfile: ClientProfile;
   tokenBudget: number | null;
-  contextWindow: number | null;
   voiceModel: string | null;
   voiceFallbackModels: string[];
   voiceLanguage: VoiceLanguage;
@@ -60,11 +63,14 @@ export interface ProviderFormProps {
   onTestDraft: (draft: {
     id?: string;
     baseUrl: string;
+    apiMode: ApiMode;
+    clientProfile: ClientProfile;
     apiKey?: string;
     clearApiKey?: boolean;
     proxyId: string | null;
+    defaultModel: string | null;
+    discoverModels: boolean;
     requestTimeoutSec: number;
-    clientProfile?: ClientProfile;
   }) => Promise<TestProviderResult>;
   onFetchOpenRouterCatalog: (draft: {
     id?: string;
@@ -76,6 +82,62 @@ export interface ProviderFormProps {
     model: string | null;
   }) => Promise<FetchOpenRouterCatalogResult>;
   onClose: () => void;
+}
+
+const CLIENT_PROFILE_OPTIONS: ReadonlyArray<{
+  value: ClientProfile;
+  label: string;
+  hint: string;
+}> = [
+  { value: "generic", label: "Generic", hint: "Обычный клиент: только Authorization и Content-Type." },
+  {
+    value: "codex",
+    label: "Codex CLI",
+    hint: "Заголовки Codex CLI (originator, User-Agent, session_id) — для шлюзов, которые пускают только Codex.",
+  },
+  {
+    value: "opencode",
+    label: "OpenCode",
+    hint: "Заголовки OpenCode (originator, x-opencode-version, User-Agent) — для шлюзов, которые пускают только OpenCode.",
+  },
+];
+
+const API_MODE_OPTIONS: ReadonlyArray<{ value: ApiMode; label: string }> = [
+  { value: "auto", label: "Auto-detect" },
+  { value: "chat-completions", label: "Chat Completions" },
+  { value: "responses", label: "Responses API" },
+  { value: "anthropic-messages", label: "Anthropic Messages" },
+];
+
+interface RoutingRow {
+  model: string;
+  providers: string;
+  allowFallbacks: boolean;
+}
+
+function routingToRows(routing: Record<string, ProviderRouting> | undefined): RoutingRow[] {
+  if (!routing) return [];
+  return Object.entries(routing).map(([model, route]) => ({
+    model,
+    providers: route.order.join(", "),
+    allowFallbacks: route.allowFallbacks,
+  }));
+}
+
+function rowsToRouting(rows: readonly RoutingRow[]): Record<string, ProviderRouting> {
+  const out: Record<string, ProviderRouting> = {};
+  for (const row of rows) {
+    const model = row.model.trim();
+    if (!model) continue;
+    const order: string[] = [];
+    for (const raw of row.providers.split(/[,\s]+/)) {
+      const slug = raw.trim().toLowerCase();
+      if (slug && !order.includes(slug)) order.push(slug);
+    }
+    if (order.length === 0) continue;
+    out[model] = { order, allowFallbacks: row.allowFallbacks };
+  }
+  return out;
 }
 
 function toSlugPreview(displayName: string): string {
@@ -140,19 +202,24 @@ export function ProviderForm({
   const [id, setId] = useState(initial?.id ?? "");
   const [idManuallyEdited, setIdManuallyEdited] = useState(mode === "edit");
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? "");
+  const [apiMode, setApiMode] = useState<ApiMode>(initial?.apiMode ?? "chat-completions");
+  const [clientProfile, setClientProfile] = useState<ClientProfile>(
+    initial?.clientProfile ?? "generic",
+  );
   const [apiKey, setApiKey] = useState("");
   const [clearApiKey, setClearApiKey] = useState(false);
   const [proxyId, setProxyId] = useState<string>(initial?.proxyId ?? "");
   const [defaultModel, setDefaultModel] = useState(initial?.defaultModel ?? "");
-  const [requestTimeoutSec, setRequestTimeoutSec] = useState(
-    String(initial?.requestTimeoutSec ?? 120),
-  );
-  const [enabled, setEnabled] = useState(initial?.enabled ?? true);
-  const [contextWindow, setContextWindow] = useState(
+  const [contextInput, setContextInput] = useState(
     initial?.contextWindow !== null && initial?.contextWindow !== undefined
       ? String(initial.contextWindow)
       : "",
   );
+  const [discoverModels, setDiscoverModels] = useState(initial?.discoverModels ?? true);
+  const [requestTimeoutSec, setRequestTimeoutSec] = useState(
+    String(initial?.requestTimeoutSec ?? 120),
+  );
+  const [enabled, setEnabled] = useState(initial?.enabled ?? true);
   const [tokenBudget, setTokenBudget] = useState(
     initial?.tokenBudget !== null && initial?.tokenBudget !== undefined
       ? String(initial.tokenBudget)
@@ -166,9 +233,8 @@ export function ProviderForm({
     initial?.voiceLanguage ?? "ru",
   );
   const [voicePrompt, setVoicePrompt] = useState(initial?.voicePrompt ?? "");
-  const [apiMode, setApiMode] = useState<ApiMode>(initial?.apiMode ?? "chat");
-  const [clientProfile, setClientProfile] = useState<ClientProfile>(
-    initial?.clientProfile ?? "generic",
+  const [routingRows, setRoutingRows] = useState<RoutingRow[]>(() =>
+    routingToRows(initial?.modelProviderRouting),
   );
   const [openRouterRouting, setOpenRouterRouting] = useState<OpenRouterRouting>(() =>
     normalizeOpenRouterRouting(initial?.openRouterRouting),
@@ -180,6 +246,8 @@ export function ProviderForm({
     initial?.verification.cachedModels ?? [],
   );
   const [formError, setFormError] = useState<string | null>(null);
+  const isOpenRouterDraft =
+    /openrouter/i.test(baseUrl) || /openrouter/i.test(displayName);
 
   const handleDisplayNameChange = (value: string) => {
     setDisplayName(value);
@@ -191,7 +259,7 @@ export function ProviderForm({
   const handleTest = async () => {
     setFormError(null);
     if (!baseUrl.trim()) {
-      setFormError("Укажите Base URL перед проверкой подключения.");
+      setFormError("Укажите Endpoint URL перед проверкой подключения.");
       return;
     }
     setTesting(true);
@@ -200,11 +268,14 @@ export function ProviderForm({
       const res = await onTestDraft({
         id: mode === "edit" ? initial?.id : undefined,
         baseUrl: baseUrl.trim(),
+        apiMode,
+        clientProfile,
         apiKey: apiKey.trim() || undefined,
         clearApiKey,
         proxyId: proxyId || null,
+        defaultModel: defaultModel.trim() || null,
+        discoverModels,
         requestTimeoutSec: timeoutNum,
-        clientProfile,
       });
       setTestResult(res);
       if (res.ok && res.models.length > 0) {
@@ -227,24 +298,28 @@ export function ProviderForm({
     const trimmedName = displayName.trim();
     const trimmedUrl = baseUrl.trim();
     if (!trimmedName) {
-      setFormError("Укажите отображаемое имя провайдера.");
+      setFormError("Укажите имя провайдера (Name).");
       return;
     }
     if (!trimmedUrl) {
-      setFormError("Укажите Base URL эндпоинта.");
+      setFormError("Укажите Endpoint URL.");
       return;
+    }
+
+    const trimmedContext = contextInput.trim();
+    let parsedContext: number | null = null;
+    if (trimmedContext.length > 0 && trimmedContext.toLowerCase() !== "auto") {
+      const num = Number(trimmedContext);
+      if (!Number.isInteger(num) || num < 1000 || num > 10_000_000) {
+        setFormError("Context должен быть Auto или целым числом от 1000 до 10000000.");
+        return;
+      }
+      parsedContext = num;
     }
 
     const timeoutNum = Math.floor(Number(requestTimeoutSec));
     if (!Number.isFinite(timeoutNum) || timeoutNum < 5 || timeoutNum > 600) {
       setFormError("Таймаут должен быть целым числом от 5 до 600 секунд.");
-      return;
-    }
-
-    const windowRaw = contextWindow.trim();
-    const windowNum = windowRaw ? Math.floor(Number(windowRaw)) : null;
-    if (windowNum !== null && (!Number.isFinite(windowNum) || windowNum < 1000)) {
-      setFormError("Контекстное окно должно быть целым числом не меньше 1000 или пустым.");
       return;
     }
 
@@ -271,16 +346,18 @@ export function ProviderForm({
         id: mode === "create" ? id.trim() || undefined : initial?.id,
         displayName: trimmedName,
         baseUrl: trimmedUrl,
+        apiMode,
+        clientProfile,
         apiKey: clearApiKey ? undefined : apiKey.trim() || undefined,
         clearApiKey: mode === "edit" ? clearApiKey : undefined,
         proxyId: proxyId || null,
         defaultModel: defaultModel.trim() || null,
+        modelProviderRouting: rowsToRouting(routingRows),
+        contextWindow: parsedContext,
+        discoverModels,
         requestTimeoutSec: timeoutNum,
         enabled,
-        apiMode,
-        clientProfile,
         tokenBudget: budgetNum,
-        contextWindow: windowNum,
         voiceModel: voiceModel.trim() || null,
         voiceFallbackModels: voiceFallbackText
           .split(",")
@@ -299,7 +376,7 @@ export function ProviderForm({
   const fallbackSummary = [
     defaultModel.trim() || "без fallback",
     `${requestTimeoutSec || "120"} с`,
-    contextWindow.trim() ? `ctx ${contextWindow.trim()}` : null,
+    contextInput.trim() ? `ctx ${contextInput.trim()}` : null,
     tokenBudget.trim() ? `лимит ${tokenBudget.trim()}` : null,
   ]
     .filter(Boolean)
@@ -356,7 +433,7 @@ export function ProviderForm({
     >
       <form
         onSubmit={handleSubmit}
-        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-border bg-card p-5 text-foreground shadow-lg"
+        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-border bg-card p-5 text-foreground shadow-lg"
       >
         <div className="mb-4 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -382,37 +459,240 @@ export function ProviderForm({
         </div>
 
         <div className="space-y-3.5">
-          <FieldInput
-            label="Название провайдера *"
-            value={displayName}
-            onChange={handleDisplayNameChange}
-            placeholder="Например, DeepSeek или OpenRouter"
-            maxLength={80}
-            required
-          />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                Name *
+              </label>
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => handleDisplayNameChange(e.target.value)}
+                placeholder="Например, Api.xingchiapi.com"
+                maxLength={80}
+                required
+                className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              />
+            </div>
 
-          <FieldInput
-            label="ID провайдера (slug)"
-            value={id}
-            disabled={mode === "edit"}
-            onChange={(next) => {
-              setIdManuallyEdited(true);
-              setId(next.toLowerCase());
-            }}
-            placeholder="deepseek"
-            mono
-            hint="Строчные латинские буквы, цифры и дефис (2–64 символа). Без коллизий со встроенными провайдерами BB."
-          />
+            <div>
+              <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                Provider ID
+              </label>
+              <input
+                type="text"
+                value={id}
+                disabled={mode === "edit"}
+                onChange={(e) => {
+                  setIdManuallyEdited(true);
+                  setId(e.target.value.toLowerCase());
+                }}
+                placeholder="api-xingchiapi-com"
+                className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-sm text-foreground disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-primary/40"
+              />
+            </div>
+          </div>
 
-          <FieldInput
-            label="Base URL (OpenAI-compatible) *"
-            type="url"
-            value={baseUrl}
-            onChange={setBaseUrl}
-            placeholder="https://api.deepseek.com/v1"
-            required
-            mono
-          />
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              Endpoint URL *
+            </label>
+            <input
+              type="url"
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder="https://api.xingchiapi.com/v1"
+              required
+              className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              API Mode
+            </label>
+            <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-muted/40 p-1 sm:grid-cols-4">
+              {API_MODE_OPTIONS.map((option) => {
+                const selected = apiMode === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setApiMode(option.value)}
+                    className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      selected
+                        ? "border border-border bg-background text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              Client profile
+            </label>
+            <div className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-muted/40 p-1">
+              {CLIENT_PROFILE_OPTIONS.map((option) => {
+                const selected = clientProfile === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={selected}
+                    title={option.hint}
+                    onClick={() => setClientProfile(option.value)}
+                    className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      selected
+                        ? "border border-border bg-background text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
+              {CLIENT_PROFILE_OPTIONS.find((option) => option.value === clientProfile)?.hint}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+            <div className="sm:col-span-3">
+              <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                Default Model
+              </label>
+              <input
+                type="text"
+                list="custom-provider-models-list"
+                value={defaultModel}
+                onChange={(e) => setDefaultModel(e.target.value)}
+                placeholder="gpt-6.1-sol"
+                className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              />
+              <datalist id="custom-provider-models-list">
+                {discoveredModels.map((modelId) => (
+                  <option key={modelId} value={modelId} />
+                ))}
+              </datalist>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                Context
+              </label>
+              <input
+                type="text"
+                value={contextInput}
+                onChange={(e) => setContextInput(e.target.value)}
+                placeholder="Auto"
+                className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              />
+            </div>
+          </div>
+
+          {isOpenRouterDraft && (
+            <div className="rounded-lg border border-border bg-muted/30 p-3">
+              <div className="mb-2 flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-xs font-medium text-foreground">OpenRouter provider routing (по моделям)</p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                    Привязывает модель к конкретным апстримам. Порядок — через запятую
+                    (например, anthropic, google). Model = * задаёт маршрут для всех моделей.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRoutingRows((prev) => [
+                      ...prev,
+                      { model: "", providers: "", allowFallbacks: true },
+                    ])
+                  }
+                  className="shrink-0 rounded-md border border-border bg-background px-2 py-1 text-xs hover:bg-muted"
+                >
+                  + Route
+                </button>
+              </div>
+
+              {routingRows.length === 0 ? (
+                <p className="text-[11px] text-muted-foreground">
+                  Маршрутов по моделям нет.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {routingRows.map((row, index) => (
+                    <div
+                      key={index}
+                      className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto_auto]"
+                    >
+                      <input
+                        type="text"
+                        list="custom-provider-models-list"
+                        value={row.model}
+                        onChange={(e) =>
+                          setRoutingRows((prev) =>
+                            prev.map((item, i) =>
+                              i === index ? { ...item, model: e.target.value } : item,
+                            ),
+                          )
+                        }
+                        placeholder="anthropic/claude-sonnet-4"
+                        aria-label="Model"
+                        className="w-full rounded-md border border-border bg-background px-2 py-1 font-mono text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                      />
+                      <input
+                        type="text"
+                        value={row.providers}
+                        onChange={(e) =>
+                          setRoutingRows((prev) =>
+                            prev.map((item, i) =>
+                              i === index ? { ...item, providers: e.target.value } : item,
+                            ),
+                          )
+                        }
+                        placeholder="anthropic, google"
+                        aria-label="Provider order"
+                        className="w-full rounded-md border border-border bg-background px-2 py-1 font-mono text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                      />
+                      <label className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] text-muted-foreground">
+                        <input
+                          type="checkbox"
+                          checked={row.allowFallbacks}
+                          onChange={(e) =>
+                            setRoutingRows((prev) =>
+                              prev.map((item, i) =>
+                                i === index
+                                  ? { ...item, allowFallbacks: e.target.checked }
+                                  : item,
+                              ),
+                            )
+                          }
+                        />
+                        fallbacks
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRoutingRows((prev) => prev.filter((_, i) => i !== index))
+                        }
+                        className="rounded-md border border-border bg-background px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                        aria-label="Удалить маршрут"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div>
             <FieldInput
@@ -423,7 +703,7 @@ export function ProviderForm({
               onChange={setApiKey}
               placeholder={
                 mode === "edit" && initial?.apiKeySet
-                  ? `Ключ задан (${initial.apiKeyHint ?? "••••"}) — введите новый для замены`
+                  ? `Leave blank to keep current key (${initial.apiKeyHint ?? "••••"})`
                   : "sk-... (оставьте пустым для локальных эндпоинтов без ключа)"
               }
               autoComplete="off"
@@ -454,58 +734,28 @@ export function ProviderForm({
             ))}
           </FieldSelect>
 
-          <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
-            <FieldSelect
-              label="API mode"
-              value={apiMode}
-              onChange={(next) => setApiMode(next as ApiMode)}
-              className="min-w-0"
-              hint="Шлюзы, отключившие chat/completions, требуют Responses API."
-            >
-              <option value="chat">Chat Completions (/chat/completions)</option>
-              <option value="responses">Responses API (/responses)</option>
-            </FieldSelect>
+          <div className="flex flex-wrap items-center gap-5 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs text-foreground">
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(e) => setEnabled(e.target.checked)}
+              />
+              Use for new chats
+            </label>
 
-            <FieldSelect
-              label="Client profile"
-              value={clientProfile}
-              onChange={(next) => setClientProfile(next as ClientProfile)}
-              className="min-w-0"
-              hint="Заголовки клиента для шлюзов с белым списком."
-            >
-              <option value="generic">Generic (обычный OpenAI-клиент)</option>
-              <option value="codex">Codex CLI</option>
-              <option value="opencode">OpenCode</option>
-            </FieldSelect>
+            <label className="inline-flex items-center gap-2 text-xs text-foreground">
+              <input
+                type="checkbox"
+                checked={discoverModels}
+                onChange={(e) => setDiscoverModels(e.target.checked)}
+              />
+              Discover models
+            </label>
           </div>
-
-          <label className="inline-flex items-center gap-2 text-xs text-foreground">
-            <input
-              type="checkbox"
-              checked={enabled}
-              onChange={(e) => setEnabled(e.target.checked)}
-            />
-            Включить провайдер в списке BB сразу после сохранения
-          </label>
 
           <CollapsibleSection title="Настройки фолбэка и лимитов" summary={fallbackSummary}>
             <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
-              <div className="min-w-0 sm:col-span-2">
-                <FieldInput
-                  label="Модель по умолчанию (fallback)"
-                  list="custom-provider-models-list"
-                  value={defaultModel}
-                  onChange={setDefaultModel}
-                  placeholder="Например, deepseek-chat"
-                  mono
-                />
-                <datalist id="custom-provider-models-list">
-                  {discoveredModels.map((modelId) => (
-                    <option key={modelId} value={modelId} />
-                  ))}
-                </datalist>
-              </div>
-
               <FieldInput
                 label="Таймаут (сек)"
                 type="number"
@@ -517,24 +767,13 @@ export function ProviderForm({
               />
 
               <FieldInput
-                label="Контекстное окно модели (токены)"
-                type="number"
-                min={1000}
-                value={contextWindow}
-                onChange={setContextWindow}
-                placeholder="Пусто — взять из /models"
-                className="min-w-0"
-                hint="Нужно для круговой диаграммы контекста в окне ввода."
-              />
-
-              <FieldInput
                 label="Бюджет вывода за 30 дней (токены)"
                 type="number"
                 min={0}
                 value={tokenBudget}
                 onChange={setTokenBudget}
                 placeholder="Пусто — без лимита"
-                className="min-w-0 sm:col-span-2"
+                className="min-w-0"
                 hint="Плагин считает вывод сам и показывает окно в карточке Provider usage."
               />
             </div>
@@ -641,7 +880,7 @@ export function ProviderForm({
             onClick={() => void handleTest()}
             className="rounded-md border border-border bg-background px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50"
           >
-            {testing ? "Проверка..." : "Проверить подключение"}
+            {testing ? "Проверка..." : "Test"}
           </button>
 
           <div className="flex items-center gap-2">
@@ -658,7 +897,7 @@ export function ProviderForm({
               disabled={saving}
               className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
             >
-              {saving ? "Сохранение..." : mode === "create" ? "Создать" : "Сохранить"}
+              {saving ? "Сохранение..." : mode === "create" ? "Создать" : "Save"}
             </button>
           </div>
         </div>

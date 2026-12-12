@@ -23,11 +23,7 @@ import {
 } from "../shared/openrouter-catalog.ts";
 import { COLOR_PALETTE, ICON_NAMES, isBrandIconName, pickAutoColorId } from "../shared/palette.ts";
 import { testProxy, type TestProxyInput, type TestProxyOutput } from "../shared/proxy-transport.ts";
-import {
-  DEFAULT_CLIENT_PROFILE,
-  DEFAULT_REQUEST_TIMEOUT_SEC,
-  MAX_CACHED_MODELS,
-} from "../shared/schemas.ts";
+import { DEFAULT_REQUEST_TIMEOUT_SEC, MAX_CACHED_MODELS } from "../shared/schemas.ts";
 import {
   buildAuthenticatedProxyUrl,
   sanitizeProxyUrl,
@@ -161,15 +157,17 @@ export function createRpcHandlers(
         id: candidateId,
         displayName: input.displayName,
         baseUrl: input.baseUrl,
+        apiMode: input.apiMode,
+        clientProfile: input.clientProfile,
         apiKey: input.apiKey,
         proxyId: input.proxyId ?? null,
         defaultModel: input.defaultModel ?? null,
+        modelProviderRouting: input.modelProviderRouting,
+        contextWindow: input.contextWindow,
+        discoverModels: input.discoverModels,
         requestTimeoutSec: input.requestTimeoutSec,
         enabled: input.enabled,
-        apiMode: input.apiMode,
-        clientProfile: input.clientProfile,
         tokenBudget: input.tokenBudget,
-        contextWindow: input.contextWindow,
         voiceModel: input.voiceModel,
         voiceFallbackModels: input.voiceFallbackModels,
         voiceLanguage: input.voiceLanguage,
@@ -216,16 +214,18 @@ export function createRpcHandlers(
       const updated = await store.updateProvider(input.id, {
         displayName: input.displayName,
         baseUrl: input.baseUrl,
+        apiMode: input.apiMode,
+        clientProfile: input.clientProfile,
         apiKey: input.apiKey,
         clearApiKey: input.clearApiKey,
         proxyId: input.proxyId,
         defaultModel: input.defaultModel,
+        modelProviderRouting: input.modelProviderRouting,
+        contextWindow: input.contextWindow,
+        discoverModels: input.discoverModels,
         requestTimeoutSec: input.requestTimeoutSec,
         enabled: input.enabled,
-        apiMode: input.apiMode,
-        clientProfile: input.clientProfile,
         tokenBudget: input.tokenBudget,
-        contextWindow: input.contextWindow,
         voiceModel: input.voiceModel,
         voiceFallbackModels: input.voiceFallbackModels,
         voiceLanguage: input.voiceLanguage,
@@ -324,20 +324,57 @@ export function createRpcHandlers(
       const proxyUrl = store.resolveProxyUrlForRequest(effectiveProxyId);
       const timeoutSec =
         input.requestTimeoutSec ?? existing?.requestTimeoutSec ?? DEFAULT_REQUEST_TIMEOUT_SEC;
-      const effectiveClientProfile =
-        input.clientProfile ?? existing?.clientProfile ?? DEFAULT_CLIENT_PROFILE;
 
+      const effectiveDiscoverModels =
+        input.discoverModels !== undefined
+          ? input.discoverModels
+          : existing?.discoverModels ?? true;
+      const effectiveDefaultModel =
+        input.defaultModel !== undefined
+          ? input.defaultModel
+          : existing?.defaultModel ?? null;
+      const effectiveApiMode = input.apiMode ?? existing?.apiMode ?? "chat-completions";
+      const effectiveClientProfile =
+        input.clientProfile ?? existing?.clientProfile ?? "generic";
       const startedAt = Date.now();
       const shouldPersist = Boolean(existing && input.persistResult !== false);
 
       try {
-        const models = await openAiClient.listModels({
-          baseUrl: effectiveBaseUrl,
-          apiKey: effectiveApiKey,
-          proxyUrl,
-          timeoutMs: timeoutSec * 1000,
-          clientProfile: effectiveClientProfile,
-        });
+        let models =
+          effectiveDiscoverModels
+            ? await openAiClient.listModels({
+                baseUrl: effectiveBaseUrl,
+                apiKey: effectiveApiKey,
+                proxyUrl,
+                timeoutMs: timeoutSec * 1000,
+                apiMode: effectiveApiMode,
+                clientProfile: effectiveClientProfile,
+              })
+            : [];
+
+        if (!effectiveDiscoverModels && effectiveDefaultModel) {
+          await openAiClient.streamChatCompletion({
+            baseUrl: effectiveBaseUrl,
+            apiKey: effectiveApiKey,
+            proxyUrl,
+            model: effectiveDefaultModel,
+            messages: [{ role: "user", content: "ping" }],
+            apiMode: effectiveApiMode,
+            clientProfile: effectiveClientProfile,
+            maxTokens: 1,
+            timeoutMs: timeoutSec * 1000,
+          });
+          models = [{ id: effectiveDefaultModel }];
+        } else if (!effectiveDiscoverModels) {
+          models = await openAiClient.listModels({
+            baseUrl: effectiveBaseUrl,
+            apiKey: effectiveApiKey,
+            proxyUrl,
+            timeoutMs: timeoutSec * 1000,
+            apiMode: effectiveApiMode,
+            clientProfile: effectiveClientProfile,
+          });
+        }
 
         const latencyMs = Date.now() - startedAt;
         const modelIds = models.map((m) => m.id);

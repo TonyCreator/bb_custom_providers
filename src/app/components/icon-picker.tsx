@@ -15,6 +15,7 @@ import {
   type ProviderIconName,
   type ProviderView,
 } from "../types.ts";
+import { iconRef } from "./brand-icons.tsx";
 
 export interface IconPickerProps {
   pluginId: string;
@@ -79,7 +80,7 @@ export function IconPicker({
               style={{ color: resolveThemeTint(previewTint, isDark) }}
             >
               <BbIcon
-                name={`${pluginId}/${selectedIcon}`}
+                name={iconRef(pluginId, selectedIcon)}
                 className="h-5 w-5"
                 aria-hidden="true"
               />
@@ -99,7 +100,7 @@ export function IconPicker({
               title="Светлая тема"
             >
               <BbIcon
-                name={`${pluginId}/${selectedIcon}`}
+                name={iconRef(pluginId, selectedIcon)}
                 className="h-3.5 w-3.5"
                 aria-hidden="true"
               />
@@ -110,7 +111,7 @@ export function IconPicker({
               title="Тёмная тема"
             >
               <BbIcon
-                name={`${pluginId}/${selectedIcon}`}
+                name={iconRef(pluginId, selectedIcon)}
                 className="h-3.5 w-3.5"
                 aria-hidden="true"
               />
@@ -175,7 +176,7 @@ export function IconPicker({
                 >
                   <span style={{ color: resolveThemeTint(previewTint, isDark) }}>
                     <BbIcon
-                      name={`${pluginId}/${iconName}`}
+                      name={iconRef(pluginId, iconName)}
                       className="h-4 w-4"
                       aria-hidden="true"
                     />

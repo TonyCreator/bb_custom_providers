@@ -9,6 +9,8 @@ export const GENERIC_ICON_NAMES = [
   "terminal",
   "layers",
   "orbit",
+  "brand-cheapvibecode",
+  "brand-xingchi",
 ] as const;
 
 export type GenericIconName = (typeof GENERIC_ICON_NAMES)[number];

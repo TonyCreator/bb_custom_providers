@@ -63,6 +63,46 @@ Both settings live in the provider form and travel with the provider config. Exa
 - After a successful connection test, the provider transitions to `verified` and automatically receives a color preset from the built-in light/dark `iconTint` palette.
 - You can change the SVG icon (`cpu`, `spark`, `globe`, `bolt`, `cube`, `terminal`, `layers`, `orbit`) and color at any time via the icon picker; changes apply immediately in BB.
 
+## Client Profile (Codex CLI impersonation)
+
+Some gateways (for example `api.xingchiapi.com`) answer `403 client_not_allowed` to generic
+OpenAI clients and allow only approved coding agents. Each provider has a **Client profile**
+setting:
+
+- **Generic** (default): sends only `Authorization`, `Content-Type`, and `Accept`.
+- **Codex CLI**: also sends `originator: codex_cli_rs`, `User-Agent: codex_cli_rs/<version> (...)` ,
+  `version`, and `session_id` (the BB thread ID). The endpoint then treats the request as a Codex
+  CLI request.
+- **OpenCode**: also sends `originator: opencode`, `x-opencode-version`, and
+  `User-Agent: opencode/<version> (...)` for gateways that allow only OpenCode.
+
+Use **Codex CLI** only with the Responses API mode and a streaming endpoint, because the gateway
+expects the Codex request shape. Set it in the provider form, or from the CLI:
+
+```bash
+bb plugin rpc call custom-providers update_provider \
+  --input-file <(echo '{"id":"lamer","clientProfile":"codex"}')
+```
+
+## OpenRouter Provider Routing
+
+OpenRouter can route one model to many upstream providers. A provider whose Base URL or name
+contains `openrouter` gets a **OpenRouter provider routing** section in the provider form.
+
+- Each row binds one model id to an ordered list of upstream provider slugs.
+- The model key `*` applies to every model of this provider. An exact model key wins.
+- **fallbacks** off sends `allow_fallbacks: false`: OpenRouter must not switch providers.
+- The plugin sends `provider: { order: [...], allow_fallbacks: bool }` in the Chat Completions
+  request body. No other API mode sends it.
+- Providers without `openrouter` in the URL or name never send the `provider` field.
+
+Set routes from the CLI:
+
+```bash
+bb plugin rpc call custom-providers update_provider \
+  --input-file <(echo '{"id":"openrouter","modelProviderRouting":{"anthropic/claude-sonnet-4":{"order":["anthropic"],"allowFallbacks":false}}}')
+```
+
 ## Shared Proxies (N:1)
 
 1. Switch to the **«Прокси»** tab to create named proxy profiles supporting `http://`, `https://`, `socks5://`, and `socks5h://` (with optional separate username/password).
@@ -97,3 +137,12 @@ The bridge records `used` and `size` per thread into `<bridge-data>/context-usag
 - **Token budget.** A provider form field «Бюджет вывода за 30 дней (токены)» counts the plugin's own measurements against a budget you set. Leave it empty for no window.
 
 Both reach BB through the `provider/usage` bridge request, so the bundled **Provider usage** card (sidebar footer and Settings → Installed plugins) lists each custom provider with its windows. `bb settings usage --json` prints the same data from the CLI.
+
+## Company logos
+
+The icon picker includes original, full-color company SVGs. Brand icons preserve their colors and ignore tint presets.
+
+- CheapVibeCode: https://ru.cheapvibecode.ru/assets/logo-mark.svg
+- Xingchi API (lamer endpoint): https://api.xingchiapi.com/logo.svg
+
+Existing providers use these logos through the appearance setting. Generic icons remain available.

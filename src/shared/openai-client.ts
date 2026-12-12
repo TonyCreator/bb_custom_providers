@@ -1,4 +1,4 @@
-// TypeScript | src/shared/openai-client.ts | OpenAI-compatible HTTP/SSE client for /models, /chat/completions, and /responses
+// TypeScript | src/shared/openai-client.ts | Multi-protocol LLM HTTP/SSE client (Chat Completions, Responses API, Anthropic Messages)
 
 import { fetchWithProxy } from "./proxy-transport.ts";
 import {
@@ -7,6 +7,7 @@ import {
   type ApiMode,
   type ClientProfile,
   type OpenRouterRouting,
+  type ProviderRouting,
   type VoiceLanguage,
 } from "./schemas.ts";
 
@@ -67,7 +68,10 @@ export interface OpenAiToolDefinition {
 
 export interface OpenAiUsage {
   inputTokens: number;
-  cachedInputTokens: number;
+  /** null means the upstream did not report cache usage. */
+  cachedInputTokens: number | null;
+  /** Subset of outputTokens, never an additional token count. */
+  reasoningOutputTokens?: number;
   outputTokens: number;
   totalTokens: number;
 }
@@ -89,25 +93,26 @@ export interface ListModelsParams {
   baseUrl: string;
   apiKey?: string | null;
   proxyUrl?: string | null;
+  apiMode?: ApiMode;
+  clientProfile?: ClientProfile;
   timeoutMs?: number;
   signal?: AbortSignal;
-  clientProfile?: ClientProfile | null;
-  sessionId?: string | null;
 }
 
 export interface StreamChatCompletionParams {
   baseUrl: string;
   apiKey?: string | null;
   proxyUrl?: string | null;
+  apiMode?: ApiMode;
+  clientProfile?: ClientProfile;
+  sessionId?: string;
   model: string;
-  apiMode?: ApiMode | null;
-  clientProfile?: ClientProfile | null;
-  sessionId?: string | null;
   messages: OpenAiChatMessage[];
   tools?: OpenAiToolDefinition[];
-  /** OpenRouter provider routing; rendered as the `provider` request field. */
-  providerRouting?: OpenRouterRouting | null;
   reasoningEffort?: string | null;
+  maxTokens?: number;
+  /** OpenRouter provider routing: either OpenRouterRouting config or per-model ProviderRouting. */
+  providerRouting?: OpenRouterRouting | ProviderRouting | null;
   timeoutMs?: number;
   signal?: AbortSignal;
   onEvent?: (event: OpenAiStreamEvent) => void;
@@ -146,24 +151,87 @@ export interface OpenAiClient {
   transcribeAudio?(params: TranscribeAudioParams): Promise<string>;
 }
 
+const CODEX_CLIENT_ORIGINATOR = "codex_cli_rs";
+const CODEX_CLIENT_VERSION = "0.55.0";
+const OPENCODE_CLIENT_VERSION = "0.15.0";
+
+function codexPlatformTag(): string {
+  const platform =
+    process.platform === "darwin"
+      ? "Mac OS"
+      : process.platform === "win32"
+        ? "Windows"
+        : process.platform === "linux"
+          ? "Linux"
+          : process.platform;
+  const arch =
+    process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x86_64" : process.arch;
+  return `${platform}; ${arch}`;
+}
+
+export function buildCodexClientHeaders(sessionId: string): Record<string, string> {
+  return {
+    originator: CODEX_CLIENT_ORIGINATOR,
+    version: CODEX_CLIENT_VERSION,
+    session_id: sessionId,
+    "User-Agent": `${CODEX_CLIENT_ORIGINATOR}/${CODEX_CLIENT_VERSION} (${codexPlatformTag()})`,
+  };
+}
+
+export function buildOpenCodeClientHeaders(): Record<string, string> {
+  return {
+    originator: "opencode",
+    "x-opencode-version": OPENCODE_CLIENT_VERSION,
+    "User-Agent": `opencode/${OPENCODE_CLIENT_VERSION} (${codexPlatformTag()})`,
+  };
+}
+
+export function buildClientProfileHeaders(
+  profile: ClientProfile,
+  sessionId: string,
+): Record<string, string> {
+  if (profile === "codex") return buildCodexClientHeaders(sessionId);
+  if (profile === "opencode") return { ...buildOpenCodeClientHeaders(), session_id: sessionId };
+  return {};
+}
+
 function buildAuthHeaders(
   apiKey: string | null | undefined,
-  json = false,
-  clientProfile?: ClientProfile | null,
-  sessionId?: string | null,
+  options?: {
+    json?: boolean;
+    anthropic?: boolean;
+    clientProfile?: ClientProfile;
+    sessionId?: string;
+  },
 ): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: "application/json",
   };
-  if (json) {
+  if (options?.json) {
     headers["Content-Type"] = "application/json";
   }
   const trimmedKey = apiKey?.trim() ?? "";
   if (trimmedKey.length > 0) {
     headers.Authorization = `Bearer ${trimmedKey}`;
+    if (options?.anthropic) {
+      headers["x-api-key"] = trimmedKey;
+    }
   }
-  Object.assign(headers, buildClientProfileHeaders(clientProfile, sessionId));
+  if (options?.anthropic) {
+    headers["anthropic-version"] = "2023-06-01";
+  }
+  if (options?.clientProfile === "codex") {
+    Object.assign(headers, buildCodexClientHeaders(options.sessionId ?? randomClientSessionId()));
+  } else if (options?.clientProfile === "opencode") {
+    Object.assign(headers, buildClientProfileHeaders("opencode", options.sessionId ?? randomClientSessionId()));
+  }
   return headers;
+}
+
+function randomClientSessionId(): string {
+  const cryptoApi = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (cryptoApi?.randomUUID) return cryptoApi.randomUUID();
+  return `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -240,17 +308,24 @@ function parseUsageRecord(raw: unknown): OpenAiUsage | null {
   const totalTokens =
     typeof rec.total_tokens === "number" ? rec.total_tokens : promptTokens + completionTokens;
 
-  const promptDetails = asRecord(rec.prompt_tokens_details);
+  const promptDetails = asRecord(rec.prompt_tokens_details) ?? asRecord(rec.input_tokens_details);
   const cachedTokens =
     typeof promptDetails?.cached_tokens === "number"
       ? promptDetails.cached_tokens
-      : typeof rec.cached_tokens === "number"
-        ? rec.cached_tokens
-        : 0;
+      : typeof rec.cache_read_input_tokens === "number"
+        ? rec.cache_read_input_tokens
+        : typeof rec.cached_tokens === "number"
+          ? rec.cached_tokens
+          : null;
+  const outputDetails = asRecord(rec.completion_tokens_details) ?? asRecord(rec.output_tokens_details);
+  const reasoningTokens = outputDetails?.reasoning_tokens;
 
   return {
     inputTokens: Math.max(0, Math.floor(promptTokens)),
-    cachedInputTokens: Math.max(0, Math.floor(cachedTokens)),
+    cachedInputTokens: typeof cachedTokens === "number" && Number.isFinite(cachedTokens) && cachedTokens >= 0
+      ? Math.min(Math.max(0, Math.floor(promptTokens)), Math.floor(cachedTokens)) : null,
+    reasoningOutputTokens: typeof reasoningTokens === "number" && Number.isFinite(reasoningTokens)
+      ? Math.min(Math.max(0, Math.floor(completionTokens)), Math.max(0, Math.floor(reasoningTokens))) : 0,
     outputTokens: Math.max(0, Math.floor(completionTokens)),
     totalTokens: Math.max(0, Math.floor(totalTokens)),
   };
@@ -271,140 +346,167 @@ function extractTextContent(value: unknown): string {
   return "";
 }
 
-/* ------------------------------------------------------------------------- *
- * Client profiles
- *
- * Some gateways answer 403 client_not_allowed to plain OpenAI clients and let
- * in only whitelisted coding CLIs. A profile adds the headers those CLIs send.
- * ------------------------------------------------------------------------- */
+async function readSseStream(
+  bodyStream: ReadableStream<Uint8Array> | null,
+  onEvent: (eventType: string | null, data: string) => boolean | void,
+): Promise<void> {
+  if (!bodyStream) return;
+  const reader = bodyStream.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let currentEventType: string | null = null;
+  let eventDataLines: string[] = [];
+  let streamDone = false;
 
-const CODEX_CLIENT_VERSION = "0.55.0";
-const OPENCODE_CLIENT_VERSION = "0.15.0";
+  const flushEvent = () => {
+    const evt = currentEventType;
+    currentEventType = null;
+    if (eventDataLines.length === 0) return;
+    const data = eventDataLines.join("\n").trim();
+    eventDataLines = [];
+    if (!data) return;
+    if (data === "[DONE]") {
+      streamDone = true;
+      return;
+    }
+    const shouldStop = onEvent(evt, data);
+    if (shouldStop === true) {
+      streamDone = true;
+    }
+  };
 
-function platformTag(): string {
-  const os =
-    process.platform === "darwin"
-      ? "Mac OS"
-      : process.platform === "win32"
-        ? "Windows"
-        : "Linux";
-  const arch = process.arch === "arm64" ? "arm64" : "x86_64";
-  return `${os}; ${arch}`;
+  const consumeLine = (line: string) => {
+    const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
+    if (clean === "") {
+      flushEvent();
+      return;
+    }
+    if (clean.startsWith(":")) {
+      return;
+    }
+    if (clean.startsWith("event:")) {
+      currentEventType = clean.slice(6).trim();
+      return;
+    }
+    if (clean.startsWith("data:")) {
+      eventDataLines.push(clean.slice(5).trimStart());
+    }
+  };
+
+  try {
+    while (!streamDone) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        consumeLine(line);
+        if (streamDone) break;
+      }
+    }
+    buffer += decoder.decode();
+    if (!streamDone && buffer.length > 0) {
+      for (const line of buffer.split("\n")) {
+        consumeLine(line);
+        if (streamDone) break;
+      }
+    }
+    flushEvent();
+  } finally {
+    reader.releaseLock();
+  }
 }
 
-export function buildClientProfileHeaders(
-  clientProfile?: ClientProfile | null,
-  sessionId?: string | null,
-): Record<string, string> {
-  if (clientProfile === "codex") {
-    const headers: Record<string, string> = {
-      originator: "codex_cli_rs",
-      "User-Agent": `codex_cli_rs/${CODEX_CLIENT_VERSION} (${platformTag()}) codex_cli_rs/${CODEX_CLIENT_VERSION}`,
-      version: CODEX_CLIENT_VERSION,
-    };
-    if (sessionId) headers.session_id = sessionId;
-    return headers;
-  }
-
-  if (clientProfile === "opencode") {
-    const headers: Record<string, string> = {
-      originator: "opencode",
-      "User-Agent": `opencode/${OPENCODE_CLIENT_VERSION} (${platformTag()})`,
-      "x-opencode-version": OPENCODE_CLIENT_VERSION,
-    };
-    if (sessionId) headers.session_id = sessionId;
-    return headers;
-  }
-
-  return {};
+function finalizeToolCalls(
+  toolCallsByIndex: Map<number, { id: string; name: string; arguments: string }>,
+): OpenAiToolCall[] {
+  return Array.from(toolCallsByIndex.entries())
+    .sort(([a], [b]) => a - b)
+    .filter(([, entry]) => entry.name.trim().length > 0)
+    .map(([index, entry]) => ({
+      id: entry.id || `call_${index}`,
+      type: "function",
+      function: {
+        name: entry.name,
+        arguments: entry.arguments || "{}",
+      },
+    }));
 }
 
-/* ------------------------------------------------------------------------- *
- * Responses API: request conversion
- * ------------------------------------------------------------------------- */
-
-type ResponsesInputItem = Record<string, unknown>;
-
-export function toResponsesInput(messages: OpenAiChatMessage[]): {
+function splitSystemAndConversation(messages: readonly OpenAiChatMessage[]): {
   instructions: string;
-  input: ResponsesInputItem[];
+  rest: OpenAiChatMessage[];
 } {
-  const instructions: string[] = [];
-  const input: ResponsesInputItem[] = [];
-
-  for (const message of messages) {
-    if (message.role === "system") {
-      const text =
-        typeof message.content === "string"
-          ? message.content
-          : extractTextContent(message.content);
-      if (text.trim()) instructions.push(text);
-      continue;
+  const systemParts: string[] = [];
+  const rest: OpenAiChatMessage[] = [];
+  for (const msg of messages) {
+    if (msg.role === "system") {
+      if (msg.content.trim()) {
+        systemParts.push(msg.content);
+      }
+    } else {
+      rest.push(msg);
     }
+  }
+  return { instructions: systemParts.join("\n\n"), rest };
+}
 
-    if (message.role === "user") {
-      const content =
-        typeof message.content === "string"
-          ? [{ type: "input_text", text: message.content }]
-          : message.content.map((part) =>
-              part.type === "image_url"
-                ? { type: "input_image", image_url: part.image_url.url }
-                : part.type === "input_audio"
-                  ? { type: "input_audio", input_audio: part.input_audio }
-                  : { type: "input_text", text: part.text },
-            );
-      input.push({ type: "message", role: "user", content });
-      continue;
-    }
+export function toResponsesInput(messages: readonly OpenAiChatMessage[]): {
+  instructions: string;
+  input: unknown[];
+} {
+  const { instructions, rest } = splitSystemAndConversation(messages);
+  return { instructions, input: buildResponsesInput(rest) };
+}
 
-    if (message.role === "assistant") {
-      const text = typeof message.content === "string" ? message.content : "";
-      if (text.trim()) {
+function buildResponsesInput(messages: readonly OpenAiChatMessage[]): unknown[] {
+  const input: unknown[] = [];
+  for (const msg of messages) {
+    if (msg.role === "user") {
+      if (typeof msg.content === "string") {
+        input.push({
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: msg.content }],
+        });
+      } else {
+        const content = msg.content.map((part) =>
+          part.type === "image_url"
+            ? { type: "input_image", image_url: part.image_url.url }
+            : part.type === "input_audio"
+              ? { type: "input_audio", input_audio: part.input_audio }
+              : { type: "input_text", text: part.text },
+        );
+        input.push({ type: "message", role: "user", content });
+      }
+    } else if (msg.role === "assistant") {
+      if (msg.content && msg.content.length > 0) {
         input.push({
           type: "message",
           role: "assistant",
-          content: [{ type: "output_text", text }],
+          content: [{ type: "output_text", text: msg.content }],
         });
       }
-      for (const call of message.tool_calls ?? []) {
-        input.push({
-          type: "function_call",
-          call_id: call.id,
-          name: call.function.name,
-          arguments: call.function.arguments,
-        });
+      if (msg.tool_calls) {
+        for (const call of msg.tool_calls) {
+          input.push({
+            type: "function_call",
+            call_id: call.id,
+            name: call.function.name,
+            arguments: call.function.arguments || "{}",
+          });
+        }
       }
-      continue;
+    } else if (msg.role === "tool") {
+      input.push({
+        type: "function_call_output",
+        call_id: msg.tool_call_id,
+        output: msg.content,
+      });
     }
-
-    input.push({
-      type: "function_call_output",
-      call_id: message.tool_call_id,
-      output: message.content,
-    });
   }
-
-  return { instructions: instructions.join("\n\n"), input };
-}
-
-function toResponsesTools(tools: OpenAiToolDefinition[]): ResponsesInputItem[] {
-  return tools.map((tool) => ({
-    type: "function",
-    name: tool.function.name,
-    description: tool.function.description ?? "",
-    parameters: tool.function.parameters ?? { type: "object", properties: {} },
-  }));
-}
-
-const RESPONSES_REASONING_EFFORTS = new Set(["minimal", "low", "medium", "high"]);
-
-function mapReasoningEffort(level: string | null | undefined): string | null {
-  const normalized = level?.trim().toLowerCase() ?? "";
-  if (!normalized) return null;
-  if (RESPONSES_REASONING_EFFORTS.has(normalized)) return normalized;
-  if (normalized === "none") return "minimal";
-  if (normalized === "xhigh" || normalized === "max" || normalized === "ultra") return "high";
-  return null;
+  return input;
 }
 
 /**
@@ -450,105 +552,164 @@ export function buildOpenRouterProviderParams(
   return Object.keys(params).length > 0 ? params : null;
 }
 
-function buildResponsesBody(
-  params: StreamChatCompletionParams,
-  includeOptionalFields: boolean,
-): Record<string, unknown> {
-  const providerRoutingParams = buildOpenRouterProviderParams(params.providerRouting);
-  const { instructions, input } = toResponsesInput(params.messages);
-  const payload: Record<string, unknown> = {
-    model: params.model,
-    input,
-    stream: true,
-    store: false,
-  };
-  if (providerRoutingParams) {
-    payload.provider = providerRoutingParams;
+function renderProviderRoutingPayload(
+  routing: OpenRouterRouting | ProviderRouting | null | undefined,
+): Record<string, unknown> | null {
+  if (!routing) return null;
+  if ("mode" in routing) {
+    return buildOpenRouterProviderParams(routing);
   }
-  if (instructions.trim()) {
-    payload.instructions = instructions;
+  if (routing.order.length > 0) {
+    return {
+      order: routing.order,
+      allow_fallbacks: routing.allowFallbacks,
+    };
   }
-  if (params.tools && params.tools.length > 0) {
-    payload.tools = toResponsesTools(params.tools);
-    payload.tool_choice = "auto";
+  return null;
+}
+
+function parseJsonObjectOrEmpty(raw: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const rec = asRecord(parsed);
+    return rec ?? { value: parsed };
+  } catch {
+    return {};
   }
-  if (includeOptionalFields) {
-    const effort = mapReasoningEffort(params.reasoningEffort);
-    if (effort) {
-      payload.reasoning = { effort, summary: "auto" };
+}
+
+function toAnthropicImageSource(url: string): Record<string, unknown> {
+  const match = /^data:([^;]+);base64,(.+)$/s.exec(url);
+  if (match) {
+    return {
+      type: "base64",
+      media_type: match[1] || "image/png",
+      data: match[2] || "",
+    };
+  }
+  return { type: "url", url };
+}
+
+function buildAnthropicMessages(messages: readonly OpenAiChatMessage[]): unknown[] {
+  const out: Array<{ role: "user" | "assistant"; content: unknown[] }> = [];
+
+  for (const msg of messages) {
+    if (msg.role === "user") {
+      const blocks =
+        typeof msg.content === "string"
+          ? [{ type: "text", text: msg.content }]
+          : msg.content.map((part) =>
+              part.type === "image_url"
+                ? { type: "image", source: toAnthropicImageSource(part.image_url.url) }
+                : part.type === "text"
+                  ? { type: "text", text: part.text }
+                  : { type: "text", text: "[audio attachment]" },
+            );
+      out.push({ role: "user", content: blocks });
+    } else if (msg.role === "assistant") {
+      const blocks: unknown[] = [];
+      if (msg.content && msg.content.length > 0) {
+        blocks.push({ type: "text", text: msg.content });
+      }
+      if (msg.tool_calls) {
+        for (const call of msg.tool_calls) {
+          blocks.push({
+            type: "tool_use",
+            id: call.id,
+            name: call.function.name,
+            input: parseJsonObjectOrEmpty(call.function.arguments || "{}"),
+          });
+        }
+      }
+      if (blocks.length === 0) {
+        blocks.push({ type: "text", text: "" });
+      }
+      out.push({ role: "assistant", content: blocks });
+    } else if (msg.role === "tool") {
+      const block = {
+        type: "tool_result",
+        tool_use_id: msg.tool_call_id,
+        content: msg.content,
+      };
+      const prev = out[out.length - 1];
+      if (prev && prev.role === "user") {
+        prev.content.push(block);
+      } else {
+        out.push({ role: "user", content: [block] });
+      }
     }
   }
-  return payload;
+  return out;
 }
 
-function parseResponsesUsage(raw: unknown): OpenAiUsage | null {
-  const rec = asRecord(raw);
-  if (!rec) return null;
-  const inputTokens = typeof rec.input_tokens === "number" ? rec.input_tokens : 0;
-  const outputTokens = typeof rec.output_tokens === "number" ? rec.output_tokens : 0;
-  const totalTokens =
-    typeof rec.total_tokens === "number" ? rec.total_tokens : inputTokens + outputTokens;
-  const details = asRecord(rec.input_tokens_details);
-  const cachedTokens = typeof details?.cached_tokens === "number" ? details.cached_tokens : 0;
-
-  return {
-    inputTokens: Math.max(0, Math.floor(inputTokens)),
-    cachedInputTokens: Math.max(0, Math.floor(cachedTokens)),
-    outputTokens: Math.max(0, Math.floor(outputTokens)),
-    totalTokens: Math.max(0, Math.floor(totalTokens)),
-  };
-}
-
-/* ------------------------------------------------------------------------- *
- * Responses API: SSE transport
- * ------------------------------------------------------------------------- */
-
-async function streamResponsesCompletion(
+async function streamOpenAiChatCompletions(
   params: StreamChatCompletionParams,
 ): Promise<ChatCompletionResult> {
-  const endpoint = `${params.baseUrl.replace(/\/+$/, "")}/responses`;
-  const headers = buildAuthHeaders(
-    params.apiKey,
-    true,
-    params.clientProfile,
-    params.sessionId,
-  );
+  const endpoint = `${params.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+  const headers = buildAuthHeaders(params.apiKey, {
+    json: true,
+    clientProfile: params.clientProfile,
+    sessionId: params.sessionId,
+  });
   headers.Accept = "text/event-stream, application/json";
 
-  const post = (includeOptionalFields: boolean) =>
-    fetchWithProxy(
+  const buildBody = (includeOptionalFields: boolean): Record<string, unknown> => {
+    const payload: Record<string, unknown> = {
+      model: params.model,
+      messages: params.messages,
+      stream: true,
+    };
+    if (params.tools && params.tools.length > 0) {
+      payload.tools = params.tools;
+    }
+    if (params.maxTokens !== undefined) {
+      payload.max_tokens = params.maxTokens;
+    }
+    const providerField = renderProviderRoutingPayload(params.providerRouting);
+    if (providerField) {
+      payload.provider = providerField;
+    }
+    if (includeOptionalFields) {
+      payload.stream_options = { include_usage: true };
+      if (params.reasoningEffort) {
+        payload.reasoning_effort = params.reasoningEffort;
+      }
+    }
+    return payload;
+  };
+
+  let response = await fetchWithProxy(
+    endpoint,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(buildBody(true)),
+      signal: params.signal,
+    },
+    params.proxyUrl,
+    params.timeoutMs,
+  );
+  params.onResponseHeaders?.(response.headers);
+
+  // Single fallback retry without stream_options / reasoning_effort if server rejects with 400
+  if (response.status === 400) {
+    const firstBody = await response.text().catch(() => "");
+    // Don't waste a retry if endpoint explicitly says /chat/completions is disabled
+    if (/chat_completions_disabled|use.*\/responses/i.test(firstBody)) {
+      throw new OpenAiHttpError(response.status, firstBody);
+    }
+    response = await fetchWithProxy(
       endpoint,
       {
         method: "POST",
         headers,
-        body: JSON.stringify(buildResponsesBody(params, includeOptionalFields)),
+        body: JSON.stringify(buildBody(false)),
         signal: params.signal,
       },
       params.proxyUrl,
       params.timeoutMs,
     );
-
-  let response = await post(true);
-  params.onResponseHeaders?.(response.headers);
-
-  // Gateways may reject reasoning/optional fields; retry once with the bare body.
-  if (response.status === 400) {
-    const firstBody = await response.text().catch(() => "");
-    let retryable = true;
-    try {
-      const parsed = asRecord(JSON.parse(firstBody));
-      const error = asRecord(parsed?.error);
-      const code = typeof error?.code === "string" ? error.code : "";
-      if (code === "chat_completions_disabled") retryable = false;
-    } catch {
-      // Unparsable body: still retry with the minimal payload.
-    }
-    if (retryable) {
-      response = await post(false);
-      params.onResponseHeaders?.(response.headers);
-    } else {
-      throw new OpenAiHttpError(response.status, firstBody);
-    }
+    params.onResponseHeaders?.(response.headers);
   }
 
   if (!response.ok) {
@@ -556,246 +717,149 @@ async function streamResponsesCompletion(
     throw new OpenAiHttpError(response.status, errBody);
   }
 
+  const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+
+  // Non-SSE JSON fallback
+  if (contentType.includes("application/json")) {
+    const rawText = await response.text();
+    const payload = asRecord(JSON.parse(rawText));
+    const choices = Array.isArray(payload?.choices) ? payload.choices : [];
+    const firstChoice = asRecord(choices[0]);
+    const message = asRecord(firstChoice?.message);
+
+    const reasoning =
+      extractTextContent(message?.reasoning_content) ||
+      extractTextContent(message?.reasoning);
+    const text = extractTextContent(message?.content);
+    const finishReason =
+      typeof firstChoice?.finish_reason === "string" ? firstChoice.finish_reason : null;
+    const usage = parseUsageRecord(payload?.usage);
+
+    if (reasoning) {
+      params.onEvent?.({ type: "reasoning_delta", text: reasoning });
+    }
+    if (text) {
+      params.onEvent?.({ type: "text_delta", text });
+    }
+
+    const toolCalls: OpenAiToolCall[] = [];
+    if (Array.isArray(message?.tool_calls)) {
+      message.tool_calls.forEach((rawCall, index) => {
+        const rec = asRecord(rawCall);
+        const fn = asRecord(rec?.function);
+        const id = typeof rec?.id === "string" && rec.id ? rec.id : `call_${index}`;
+        const name = typeof fn?.name === "string" ? fn.name : "";
+        const args =
+          typeof fn?.arguments === "string"
+            ? fn.arguments
+            : fn?.arguments !== undefined
+              ? JSON.stringify(fn.arguments)
+              : "{}";
+        if (name) {
+          toolCalls.push({
+            id,
+            type: "function",
+            function: { name, arguments: args },
+          });
+          params.onEvent?.({
+            type: "tool_call_delta",
+            index,
+            id,
+            name,
+            argumentsDelta: args,
+          });
+        }
+      });
+    }
+
+    if (usage) {
+      params.onEvent?.({ type: "usage", usage });
+    }
+    params.onEvent?.({ type: "finish", reason: finishReason });
+
+    return { text, reasoning, toolCalls, usage, finishReason };
+  }
+
+  // SSE stream parsing
   let fullText = "";
   let fullReasoning = "";
   let finalUsage: OpenAiUsage | null = null;
   let finishReason: string | null = null;
-  const callsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
+  const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
 
-  const indexOf = (event: Record<string, unknown>): number => {
-    const raw = event.output_index;
-    return typeof raw === "number" ? raw : callsByIndex.size;
-  };
-
-  const handleEvent = (event: Record<string, unknown>): void => {
-    const type = typeof event.type === "string" ? event.type : "";
-
-    if (type === "response.output_text.delta") {
-      const delta = typeof event.delta === "string" ? event.delta : "";
-      if (delta) {
-        fullText += delta;
-        params.onEvent?.({ type: "text_delta", text: delta });
-      }
-      return;
-    }
-
-    if (
-      type === "response.reasoning_summary_text.delta" ||
-      type === "response.reasoning_text.delta"
-    ) {
-      const delta = typeof event.delta === "string" ? event.delta : "";
-      if (delta) {
-        fullReasoning += delta;
-        params.onEvent?.({ type: "reasoning_delta", text: delta });
-      }
-      return;
-    }
-
-    if (type === "response.output_item.added") {
-      const item = asRecord(event.item);
-      if (item?.type !== "function_call") return;
-      const index = indexOf(event);
-      const id = typeof item.call_id === "string" ? item.call_id : "";
-      const name = typeof item.name === "string" ? item.name : "";
-      callsByIndex.set(index, { id, name, arguments: "" });
-      params.onEvent?.({
-        type: "tool_call_delta",
-        index,
-        id: id || undefined,
-        name: name || undefined,
-      });
-      return;
-    }
-
-    if (type === "response.function_call_arguments.delta") {
-      const index = indexOf(event);
-      const delta = typeof event.delta === "string" ? event.delta : "";
-      const entry = callsByIndex.get(index) ?? { id: "", name: "", arguments: "" };
-      entry.arguments += delta;
-      callsByIndex.set(index, entry);
-      params.onEvent?.({ type: "tool_call_delta", index, argumentsDelta: delta });
-      return;
-    }
-
-    if (type === "response.function_call_arguments.done") {
-      const index = indexOf(event);
-      const args = typeof event.arguments === "string" ? event.arguments : "";
-      const entry = callsByIndex.get(index) ?? { id: "", name: "", arguments: "" };
-      entry.arguments = args;
-      callsByIndex.set(index, entry);
-      return;
-    }
-
-    if (type === "response.output_item.done") {
-      const item = asRecord(event.item);
-      if (item?.type !== "function_call") return;
-      const index = indexOf(event);
-      const entry = callsByIndex.get(index) ?? { id: "", name: "", arguments: "" };
-      if (typeof item.call_id === "string" && item.call_id) entry.id = item.call_id;
-      if (typeof item.name === "string" && item.name) entry.name = item.name;
-      if (typeof item.arguments === "string") entry.arguments = item.arguments;
-      callsByIndex.set(index, entry);
-      return;
-    }
-
-    if (type === "response.completed" || type === "response.incomplete") {
-      const resp = asRecord(event.response);
-      const usage = parseResponsesUsage(resp?.usage);
-      if (usage) {
-        finalUsage = usage;
-        params.onEvent?.({ type: "usage", usage });
-      }
-      const status = typeof resp?.status === "string" ? resp.status : "";
-      finishReason = type === "response.incomplete" || status === "incomplete" ? "length" : "stop";
-      return;
-    }
-
-    if (type === "response.failed") {
-      const resp = asRecord(event.response);
-      const error = asRecord(resp?.error);
-      const message =
-        typeof error?.message === "string" ? error.message : "Upstream response failed.";
-      throw new Error(message);
-    }
-
-    if (type === "error") {
-      const error = asRecord(event.error);
-      const message =
-        typeof error?.message === "string"
-          ? error.message
-          : typeof event.message === "string"
-            ? event.message
-            : "Upstream stream error.";
-      throw new Error(message);
-    }
-  };
-
-  const applyJsonPayload = (payload: Record<string, unknown> | null): void => {
-    const output = Array.isArray(payload?.output) ? payload.output : [];
-    for (const rawItem of output) {
-      const item = asRecord(rawItem);
-      if (!item) continue;
-      if (item.type === "message") {
-        const text = extractTextContent(item.content);
-        if (text) {
-          fullText += text;
-          params.onEvent?.({ type: "text_delta", text });
-        }
-      } else if (item.type === "reasoning") {
-        const text = extractTextContent(item.summary) || extractTextContent(item.content);
-        if (text) {
-          fullReasoning += text;
-          params.onEvent?.({ type: "reasoning_delta", text });
-        }
-      } else if (item.type === "function_call") {
-        const index = callsByIndex.size;
-        const id = typeof item.call_id === "string" ? item.call_id : "";
-        const name = typeof item.name === "string" ? item.name : "";
-        const args = typeof item.arguments === "string" ? item.arguments : "{}";
-        callsByIndex.set(index, { id, name, arguments: args });
-        params.onEvent?.({
-          type: "tool_call_delta",
-          index,
-          id: id || undefined,
-          name: name || undefined,
-          argumentsDelta: args,
-        });
-      }
-    }
-    const usage = parseResponsesUsage(payload?.usage);
-    if (usage) {
-      finalUsage = usage;
-      params.onEvent?.({ type: "usage", usage });
-    }
-  };
-
-  const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
-
-  if (contentType.includes("application/json")) {
-    const rawText = await response.text();
-    const payload = asRecord(JSON.parse(rawText));
-    applyJsonPayload(payload);
-    if (!finishReason) {
-      const status = typeof payload?.status === "string" ? payload.status : "";
-      finishReason = status === "incomplete" ? "length" : "stop";
-    }
-  } else if (response.body) {
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let buffer = "";
-    let eventDataLines: string[] = [];
-    let streamDone = false;
-
-    const flushEvent = () => {
-      if (eventDataLines.length === 0) return;
-      const data = eventDataLines.join("\n").trim();
-      eventDataLines = [];
-      if (!data) return;
-      if (data === "[DONE]") {
-        streamDone = true;
-        return;
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(data);
-      } catch {
-        return;
-      }
-      const event = asRecord(parsed);
-      if (event) handleEvent(event);
-    };
-
-    const consumeLine = (line: string) => {
-      const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
-      if (clean === "") {
-        flushEvent();
-        return;
-      }
-      if (clean.startsWith(":") || clean.startsWith("event:")) {
-        return;
-      }
-      if (clean.startsWith("data:")) {
-        eventDataLines.push(clean.slice(5).trimStart());
-      }
-    };
-
+  await readSseStream(response.body, (_evt, rawJson) => {
+    let parsed: unknown;
     try {
-      while (!streamDone) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-        for (const line of lines) {
-          consumeLine(line);
-          if (streamDone) break;
-        }
-      }
-      buffer += decoder.decode();
-      if (!streamDone && buffer.length > 0) {
-        for (const line of buffer.split("\n")) {
-          consumeLine(line);
-          if (streamDone) break;
-        }
-      }
-      flushEvent();
-    } finally {
-      reader.releaseLock();
+      parsed = JSON.parse(rawJson);
+    } catch {
+      return;
     }
-  }
+    const rec = asRecord(parsed);
+    if (!rec) return;
 
-  const toolCalls: OpenAiToolCall[] = Array.from(callsByIndex.entries())
-    .sort(([a], [b]) => a - b)
-    .filter(([, entry]) => entry.name.trim().length > 0)
-    .map(([index, entry]) => ({
-      id: entry.id || `call_${index}`,
-      type: "function" as const,
-      function: {
-        name: entry.name,
-        arguments: entry.arguments || "{}",
-      },
-    }));
+    const maybeUsage = parseUsageRecord(rec.usage);
+    if (maybeUsage) {
+      finalUsage = maybeUsage;
+      params.onEvent?.({ type: "usage", usage: maybeUsage });
+    }
 
+    const choices = Array.isArray(rec.choices) ? rec.choices : [];
+    const firstChoice = asRecord(choices[0]);
+    if (!firstChoice) return;
+
+    const delta = asRecord(firstChoice.delta);
+    if (delta) {
+      const reasoningDelta =
+        extractTextContent(delta.reasoning_content) || extractTextContent(delta.reasoning);
+      if (reasoningDelta) {
+        fullReasoning += reasoningDelta;
+        params.onEvent?.({ type: "reasoning_delta", text: reasoningDelta });
+      }
+
+      const contentDelta = extractTextContent(delta.content);
+      if (contentDelta) {
+        fullText += contentDelta;
+        params.onEvent?.({ type: "text_delta", text: contentDelta });
+      }
+
+      if (Array.isArray(delta.tool_calls)) {
+        for (const rawToolDelta of delta.tool_calls) {
+          const td = asRecord(rawToolDelta);
+          if (!td) continue;
+          const index = typeof td.index === "number" ? td.index : 0;
+          const existing = toolCallsByIndex.get(index) ?? {
+            id: "",
+            name: "",
+            arguments: "",
+          };
+
+          const idDelta = typeof td.id === "string" ? td.id : undefined;
+          const fn = asRecord(td.function);
+          const nameDelta = typeof fn?.name === "string" ? fn.name : undefined;
+          const argsDelta = typeof fn?.arguments === "string" ? fn.arguments : undefined;
+
+          if (idDelta) existing.id = idDelta;
+          if (nameDelta) existing.name += nameDelta;
+          if (argsDelta) existing.arguments += argsDelta;
+
+          toolCallsByIndex.set(index, existing);
+          params.onEvent?.({
+            type: "tool_call_delta",
+            index,
+            id: idDelta,
+            name: nameDelta,
+            argumentsDelta: argsDelta,
+          });
+        }
+      }
+    }
+
+    if (typeof firstChoice.finish_reason === "string" && firstChoice.finish_reason) {
+      finishReason = firstChoice.finish_reason;
+    }
+  });
+
+  const toolCalls = finalizeToolCalls(toolCallsByIndex);
   params.onEvent?.({ type: "finish", reason: finishReason });
 
   return {
@@ -1017,15 +1081,656 @@ async function normalizeAudioToWav(
   return { file: converted, format: "wav", converted: true };
 }
 
+async function streamOpenAiResponsesApi(
+  params: StreamChatCompletionParams,
+): Promise<ChatCompletionResult> {
+  const endpoint = `${params.baseUrl.replace(/\/+$/, "")}/responses`;
+  const headers = buildAuthHeaders(params.apiKey, {
+    json: true,
+    clientProfile: params.clientProfile,
+    sessionId: params.sessionId,
+  });
+  headers.Accept = "text/event-stream, application/json";
+
+  const { instructions, rest } = splitSystemAndConversation(params.messages);
+  const input = buildResponsesInput(rest);
+
+  const buildBody = (includeOptionalFields: boolean): Record<string, unknown> => {
+    const payload: Record<string, unknown> = {
+      model: params.model,
+      input,
+      stream: true,
+      store: false,
+    };
+    if (instructions) {
+      payload.instructions = instructions;
+    }
+    if (params.tools && params.tools.length > 0) {
+      payload.tool_choice = "auto";
+      payload.tools = params.tools.map((t) => ({
+        type: "function",
+        name: t.function.name,
+        description: t.function.description,
+        parameters: t.function.parameters,
+      }));
+    }
+    if (params.maxTokens !== undefined) {
+      payload.max_output_tokens = params.maxTokens;
+    }
+    if (includeOptionalFields && params.reasoningEffort) {
+      payload.reasoning = { effort: params.reasoningEffort };
+    }
+    return payload;
+  };
+
+  let response = await fetchWithProxy(
+    endpoint,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(buildBody(true)),
+      signal: params.signal,
+    },
+    params.proxyUrl,
+    params.timeoutMs,
+  );
+  params.onResponseHeaders?.(response.headers);
+
+  if (response.status === 400 && params.reasoningEffort) {
+    await response.body?.cancel().catch(() => {});
+    response = await fetchWithProxy(
+      endpoint,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(buildBody(false)),
+        signal: params.signal,
+      },
+      params.proxyUrl,
+      params.timeoutMs,
+    );
+    params.onResponseHeaders?.(response.headers);
+  }
+
+  if (!response.ok) {
+    const errBody = await response.text().catch(() => "");
+    throw new OpenAiHttpError(response.status, errBody);
+  }
+
+  const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+
+  // Non-SSE JSON fallback
+  if (contentType.includes("application/json")) {
+    const rawText = await response.text();
+    const payload = asRecord(JSON.parse(rawText));
+    const output = Array.isArray(payload?.output) ? payload.output : [];
+    let text = "";
+    let reasoning = "";
+    const toolCalls: OpenAiToolCall[] = [];
+
+    for (const rawItem of output) {
+      const item = asRecord(rawItem);
+      if (!item) continue;
+      if (item.type === "message") {
+        text += extractTextContent(item.content);
+      } else if (item.type === "reasoning") {
+        reasoning +=
+          extractTextContent(item.summary) || extractTextContent(item.content);
+      } else if (item.type === "function_call") {
+        const name = typeof item.name === "string" ? item.name : "";
+        const callId =
+          typeof item.call_id === "string" && item.call_id
+            ? item.call_id
+            : typeof item.id === "string" && item.id
+              ? item.id
+              : `call_${toolCalls.length}`;
+        const args =
+          typeof item.arguments === "string"
+            ? item.arguments
+            : item.arguments !== undefined
+              ? JSON.stringify(item.arguments)
+              : "{}";
+        if (name) {
+          const idx = toolCalls.length;
+          toolCalls.push({
+            id: callId,
+            type: "function",
+            function: { name, arguments: args },
+          });
+          params.onEvent?.({
+            type: "tool_call_delta",
+            index: idx,
+            id: callId,
+            name,
+            argumentsDelta: args,
+          });
+        }
+      }
+    }
+
+    if (!text && typeof payload?.output_text === "string") {
+      text = payload.output_text;
+    }
+    if (reasoning) params.onEvent?.({ type: "reasoning_delta", text: reasoning });
+    if (text) params.onEvent?.({ type: "text_delta", text });
+
+    const usage = parseUsageRecord(payload?.usage);
+    if (usage) params.onEvent?.({ type: "usage", usage });
+    const finishReason =
+      typeof payload?.status === "string" ? payload.status : toolCalls.length > 0 ? "tool_calls" : "completed";
+    params.onEvent?.({ type: "finish", reason: finishReason });
+
+    return { text, reasoning, toolCalls, usage, finishReason };
+  }
+
+  let fullText = "";
+  let fullReasoning = "";
+  let finalUsage: OpenAiUsage | null = null;
+  let finishReason: string | null = null;
+  let streamError: OpenAiHttpError | null = null;
+  const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
+  const itemIdToIndex = new Map<string, number>();
+  let nextToolIdx = 0;
+
+  const resolveToolIndex = (rec: Record<string, unknown>): number => {
+    if (typeof rec.output_index === "number") return rec.output_index;
+    const itemId = typeof rec.item_id === "string" ? rec.item_id : "";
+    if (itemId && itemIdToIndex.has(itemId)) return itemIdToIndex.get(itemId)!;
+    const idx = nextToolIdx++;
+    if (itemId) itemIdToIndex.set(itemId, idx);
+    return idx;
+  };
+
+  await readSseStream(response.body, (evtName, rawJson) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      return;
+    }
+    const rec = asRecord(parsed);
+    if (!rec) return;
+    const eventType = typeof rec.type === "string" ? rec.type : evtName ?? "";
+
+    if (eventType === "response.output_text.delta") {
+      const delta = typeof rec.delta === "string" ? rec.delta : "";
+      if (delta) {
+        fullText += delta;
+        params.onEvent?.({ type: "text_delta", text: delta });
+      }
+      return;
+    }
+
+    if (
+      eventType === "response.reasoning_summary_text.delta" ||
+      eventType === "response.reasoning_text.delta" ||
+      eventType === "response.reasoning.delta"
+    ) {
+      const delta = typeof rec.delta === "string" ? rec.delta : "";
+      if (delta) {
+        fullReasoning += delta;
+        params.onEvent?.({ type: "reasoning_delta", text: delta });
+      }
+      return;
+    }
+
+    if (eventType === "response.output_item.added") {
+      const item = asRecord(rec.item);
+      if (item?.type === "function_call") {
+        const idx =
+          typeof rec.output_index === "number" ? rec.output_index : nextToolIdx++;
+        const itemId = typeof item.id === "string" ? item.id : "";
+        if (itemId) itemIdToIndex.set(itemId, idx);
+        const callId =
+          typeof item.call_id === "string" && item.call_id
+            ? item.call_id
+            : itemId || `call_${idx}`;
+        const name = typeof item.name === "string" ? item.name : "";
+        const initialArgs = typeof item.arguments === "string" ? item.arguments : "";
+        toolCallsByIndex.set(idx, { id: callId, name, arguments: initialArgs });
+        if (name || callId) {
+          params.onEvent?.({
+            type: "tool_call_delta",
+            index: idx,
+            id: callId,
+            name: name || undefined,
+            argumentsDelta: initialArgs || undefined,
+          });
+        }
+      }
+      return;
+    }
+
+    if (eventType === "response.function_call_arguments.delta") {
+      const idx = resolveToolIndex(rec);
+      const delta = typeof rec.delta === "string" ? rec.delta : "";
+      const existing = toolCallsByIndex.get(idx) ?? {
+        id: `call_${idx}`,
+        name: "",
+        arguments: "",
+      };
+      existing.arguments += delta;
+      toolCallsByIndex.set(idx, existing);
+      if (delta) {
+        params.onEvent?.({
+          type: "tool_call_delta",
+          index: idx,
+          argumentsDelta: delta,
+        });
+      }
+      return;
+    }
+
+    if (eventType === "response.function_call_arguments.done") {
+      const idx = resolveToolIndex(rec);
+      const fullArgs = typeof rec.arguments === "string" ? rec.arguments : undefined;
+      const existing = toolCallsByIndex.get(idx);
+      if (existing && fullArgs !== undefined && existing.arguments.length === 0) {
+        existing.arguments = fullArgs;
+        params.onEvent?.({
+          type: "tool_call_delta",
+          index: idx,
+          argumentsDelta: fullArgs,
+        });
+      }
+      return;
+    }
+
+    if (eventType === "response.output_item.done") {
+      const item = asRecord(rec.item);
+      if (!item) return;
+      if (item.type === "function_call") {
+        const idx =
+          typeof rec.output_index === "number" ? rec.output_index : resolveToolIndex(rec);
+        const existing = toolCallsByIndex.get(idx) ?? {
+          id: "",
+          name: "",
+          arguments: "",
+        };
+        const callId =
+          typeof item.call_id === "string" && item.call_id
+            ? item.call_id
+            : typeof item.id === "string" && item.id
+              ? item.id
+              : existing.id || `call_${idx}`;
+        const name = typeof item.name === "string" && item.name ? item.name : existing.name;
+        const args =
+          existing.arguments.length > 0
+            ? existing.arguments
+            : typeof item.arguments === "string"
+              ? item.arguments
+              : "{}";
+        toolCallsByIndex.set(idx, { id: callId, name, arguments: args });
+      } else if (item.type === "message" && fullText.length === 0) {
+        const fallbackText = extractTextContent(item.content);
+        if (fallbackText) {
+          fullText += fallbackText;
+          params.onEvent?.({ type: "text_delta", text: fallbackText });
+        }
+      } else if (item.type === "reasoning" && fullReasoning.length === 0) {
+        const fallbackReason =
+          extractTextContent(item.summary) || extractTextContent(item.content);
+        if (fallbackReason) {
+          fullReasoning += fallbackReason;
+          params.onEvent?.({ type: "reasoning_delta", text: fallbackReason });
+        }
+      }
+      return;
+    }
+
+    if (eventType === "response.completed" || eventType === "response.done") {
+      const resp = asRecord(rec.response) ?? rec;
+      const maybeUsage = parseUsageRecord(resp.usage);
+      if (maybeUsage) {
+        finalUsage = maybeUsage;
+        params.onEvent?.({ type: "usage", usage: maybeUsage });
+      }
+      if (typeof resp.status === "string" && resp.status) {
+        finishReason = resp.status;
+      }
+      return true;
+    }
+
+    if (eventType === "response.failed" || eventType === "error") {
+      const resp = asRecord(rec.response);
+      const errObj = asRecord(resp?.error) ?? asRecord(rec.error) ?? rec;
+      const errMsg =
+        typeof errObj?.message === "string"
+          ? errObj.message
+          : "Responses API stream returned an error.";
+      streamError = new OpenAiHttpError(500, rawJson, errMsg);
+      return true;
+    }
+  });
+
+  if (streamError) {
+    throw streamError;
+  }
+
+  const toolCalls = finalizeToolCalls(toolCallsByIndex);
+  params.onEvent?.({ type: "finish", reason: finishReason });
+
+  return {
+    text: fullText,
+    reasoning: fullReasoning,
+    toolCalls,
+    usage: finalUsage,
+    finishReason,
+  };
+}
+
+async function streamAnthropicMessagesApi(
+  params: StreamChatCompletionParams,
+): Promise<ChatCompletionResult> {
+  const endpoint = `${params.baseUrl.replace(/\/+$/, "")}/messages`;
+  const headers = buildAuthHeaders(params.apiKey, {
+    json: true,
+    anthropic: true,
+    clientProfile: params.clientProfile,
+    sessionId: params.sessionId,
+  });
+  headers.Accept = "text/event-stream, application/json";
+
+  const { instructions, rest } = splitSystemAndConversation(params.messages);
+  const messages = buildAnthropicMessages(rest);
+
+  const payload: Record<string, unknown> = {
+    model: params.model,
+    max_tokens: params.maxTokens ?? 8192,
+    messages,
+    stream: true,
+  };
+  if (instructions) {
+    payload.system = instructions;
+  }
+  if (params.tools && params.tools.length > 0) {
+    payload.tools = params.tools.map((t) => ({
+      name: t.function.name,
+      description: t.function.description,
+      input_schema: t.function.parameters ?? { type: "object", properties: {} },
+    }));
+  }
+
+  const response = await fetchWithProxy(
+    endpoint,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: params.signal,
+    },
+    params.proxyUrl,
+    params.timeoutMs,
+  );
+  params.onResponseHeaders?.(response.headers);
+
+  if (!response.ok) {
+    const errBody = await response.text().catch(() => "");
+    throw new OpenAiHttpError(response.status, errBody);
+  }
+
+  const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+
+  if (contentType.includes("application/json")) {
+    const rawText = await response.text();
+    const respPayload = asRecord(JSON.parse(rawText));
+    const blocks = Array.isArray(respPayload?.content) ? respPayload.content : [];
+    let text = "";
+    let reasoning = "";
+    const toolCalls: OpenAiToolCall[] = [];
+
+    for (const rawBlock of blocks) {
+      const block = asRecord(rawBlock);
+      if (!block) continue;
+      if (block.type === "text" && typeof block.text === "string") {
+        text += block.text;
+      } else if (block.type === "thinking" && typeof block.thinking === "string") {
+        reasoning += block.thinking;
+      } else if (block.type === "tool_use") {
+        const name = typeof block.name === "string" ? block.name : "";
+        const id =
+          typeof block.id === "string" && block.id ? block.id : `call_${toolCalls.length}`;
+        const args = block.input !== undefined ? JSON.stringify(block.input) : "{}";
+        if (name) {
+          const idx = toolCalls.length;
+          toolCalls.push({
+            id,
+            type: "function",
+            function: { name, arguments: args },
+          });
+          params.onEvent?.({
+            type: "tool_call_delta",
+            index: idx,
+            id,
+            name,
+            argumentsDelta: args,
+          });
+        }
+      }
+    }
+
+    if (reasoning) params.onEvent?.({ type: "reasoning_delta", text: reasoning });
+    if (text) params.onEvent?.({ type: "text_delta", text });
+    const usage = parseUsageRecord(respPayload?.usage);
+    if (usage) params.onEvent?.({ type: "usage", usage });
+    const finishReason =
+      typeof respPayload?.stop_reason === "string" ? respPayload.stop_reason : null;
+    params.onEvent?.({ type: "finish", reason: finishReason });
+
+    return { text, reasoning, toolCalls, usage, finishReason };
+  }
+
+  let fullText = "";
+  let fullReasoning = "";
+  let finalUsage: OpenAiUsage | null = null;
+  let finishReason: string | null = null;
+  let streamError: OpenAiHttpError | null = null;
+  const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
+
+  await readSseStream(response.body, (evtName, rawJson) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      return;
+    }
+    const rec = asRecord(parsed);
+    if (!rec) return;
+    const eventType = typeof rec.type === "string" ? rec.type : evtName ?? "";
+
+    if (eventType === "message_start") {
+      const msg = asRecord(rec.message);
+      const usage = parseUsageRecord(msg?.usage);
+      if (usage) {
+        finalUsage = usage;
+      }
+      return;
+    }
+
+    if (eventType === "content_block_start") {
+      const index = typeof rec.index === "number" ? rec.index : 0;
+      const block = asRecord(rec.content_block);
+      if (block?.type === "tool_use") {
+        const id = typeof block.id === "string" && block.id ? block.id : `call_${index}`;
+        const name = typeof block.name === "string" ? block.name : "";
+        toolCallsByIndex.set(index, { id, name, arguments: "" });
+        params.onEvent?.({
+          type: "tool_call_delta",
+          index,
+          id,
+          name: name || undefined,
+        });
+      }
+      return;
+    }
+
+    if (eventType === "content_block_delta") {
+      const index = typeof rec.index === "number" ? rec.index : 0;
+      const delta = asRecord(rec.delta);
+      if (!delta) return;
+
+      if (delta.type === "text_delta" && typeof delta.text === "string") {
+        fullText += delta.text;
+        params.onEvent?.({ type: "text_delta", text: delta.text });
+      } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+        fullReasoning += delta.thinking;
+        params.onEvent?.({ type: "reasoning_delta", text: delta.thinking });
+      } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+        const existing = toolCallsByIndex.get(index) ?? {
+          id: `call_${index}`,
+          name: "",
+          arguments: "",
+        };
+        existing.arguments += delta.partial_json;
+        toolCallsByIndex.set(index, existing);
+        params.onEvent?.({
+          type: "tool_call_delta",
+          index,
+          argumentsDelta: delta.partial_json,
+        });
+      }
+      return;
+    }
+
+    if (eventType === "message_delta") {
+      const delta = asRecord(rec.delta);
+      if (typeof delta?.stop_reason === "string") {
+        finishReason = delta.stop_reason;
+      }
+      const usagePatch = parseUsageRecord(rec.usage);
+      if (usagePatch) {
+        const prevInput = finalUsage?.inputTokens ?? 0;
+        const prevCached = finalUsage?.cachedInputTokens ?? null;
+        const input = usagePatch.inputTokens > 0 ? usagePatch.inputTokens : prevInput;
+        const output = usagePatch.outputTokens;
+        finalUsage = {
+          inputTokens: input,
+          cachedInputTokens: usagePatch.cachedInputTokens ?? prevCached,
+          reasoningOutputTokens: usagePatch.reasoningOutputTokens ?? finalUsage?.reasoningOutputTokens ?? 0,
+          outputTokens: output,
+          totalTokens: input + output,
+        };
+        params.onEvent?.({ type: "usage", usage: finalUsage });
+      }
+      return;
+    }
+
+    if (eventType === "message_stop") {
+      if (finalUsage) {
+        params.onEvent?.({ type: "usage", usage: finalUsage });
+      }
+      return true;
+    }
+
+    if (eventType === "error") {
+      const errObj = asRecord(rec.error) ?? rec;
+      const errMsg =
+        typeof errObj?.message === "string"
+          ? errObj.message
+          : "Anthropic Messages stream returned an error.";
+      streamError = new OpenAiHttpError(500, rawJson, errMsg);
+      return true;
+    }
+  });
+
+  if (streamError) {
+    throw streamError;
+  }
+
+  const toolCalls = finalizeToolCalls(toolCallsByIndex);
+  params.onEvent?.({ type: "finish", reason: finishReason });
+
+  return {
+    text: fullText,
+    reasoning: fullReasoning,
+    toolCalls,
+    usage: finalUsage,
+    finishReason,
+  };
+}
+
+function shouldFallbackFromChatCompletions(err: unknown): "responses" | "anthropic" | null {
+  if (!(err instanceof OpenAiHttpError) || err.isAuthError) {
+    return null;
+  }
+  const body = err.body.toLowerCase();
+  if (
+    err.status === 400 ||
+    err.status === 404 ||
+    err.status === 405 ||
+    err.status === 501
+  ) {
+    if (body.includes("anthropic") || body.includes("/messages")) {
+      return "anthropic";
+    }
+    if (
+      err.status === 404 ||
+      err.status === 405 ||
+      err.status === 501 ||
+      body.includes("/responses") ||
+      body.includes("responses api") ||
+      body.includes("chat_completions_disabled")
+    ) {
+      return "responses";
+    }
+  }
+  return null;
+}
+
+async function streamAutoDetect(
+  params: StreamChatCompletionParams,
+): Promise<ChatCompletionResult> {
+  if (/anthropic/i.test(params.baseUrl)) {
+    try {
+      return await streamAnthropicMessagesApi(params);
+    } catch (err) {
+      if (err instanceof OpenAiHttpError && !err.isAuthError && (err.status === 404 || err.status === 405)) {
+        return streamOpenAiChatCompletions(params);
+      }
+      throw err;
+    }
+  }
+
+  try {
+    return await streamOpenAiChatCompletions(params);
+  } catch (err) {
+    const next = shouldFallbackFromChatCompletions(err);
+    if (next === "responses") {
+      try {
+        return await streamOpenAiResponsesApi(params);
+      } catch (respErr) {
+        if (
+          respErr instanceof OpenAiHttpError &&
+          !respErr.isAuthError &&
+          (respErr.status === 404 || respErr.status === 405)
+        ) {
+          return streamAnthropicMessagesApi(params);
+        }
+        throw respErr;
+      }
+    }
+    if (next === "anthropic") {
+      return streamAnthropicMessagesApi(params);
+    }
+    throw err;
+  }
+}
+
 export function createFetchOpenAiClient(): OpenAiClient {
   return {
     async listModels(params: ListModelsParams): Promise<OpenAiModelInfo[]> {
       const endpoint = `${params.baseUrl.replace(/\/+$/, "")}/models`;
+      const isAnthropic =
+        params.apiMode === "anthropic-messages" ||
+        (params.apiMode === "auto" && /anthropic/i.test(params.baseUrl));
       const response = await fetchWithProxy(
         endpoint,
         {
           method: "GET",
-          headers: buildAuthHeaders(params.apiKey, false, params.clientProfile, params.sessionId),
+          headers: buildAuthHeaders(params.apiKey, {
+            anthropic: isAnthropic,
+            clientProfile: params.clientProfile,
+          }),
           signal: params.signal,
         },
         params.proxyUrl,
@@ -1051,303 +1756,18 @@ export function createFetchOpenAiClient(): OpenAiClient {
     async streamChatCompletion(
       params: StreamChatCompletionParams,
     ): Promise<ChatCompletionResult> {
-      if (params.apiMode === "responses") {
-        return streamResponsesCompletion(params);
+      const mode = params.apiMode ?? "chat-completions";
+      switch (mode) {
+        case "responses":
+          return streamOpenAiResponsesApi(params);
+        case "anthropic-messages":
+          return streamAnthropicMessagesApi(params);
+        case "auto":
+          return streamAutoDetect(params);
+        case "chat-completions":
+        default:
+          return streamOpenAiChatCompletions(params);
       }
-
-      const endpoint = `${params.baseUrl.replace(/\/+$/, "")}/chat/completions`;
-      const headers = buildAuthHeaders(
-        params.apiKey,
-        true,
-        params.clientProfile,
-        params.sessionId,
-      );
-      headers.Accept = "text/event-stream, application/json";
-
-      const providerRoutingParams = buildOpenRouterProviderParams(params.providerRouting);
-      const buildBody = (includeOptionalFields: boolean): Record<string, unknown> => {
-        const payload: Record<string, unknown> = {
-          model: params.model,
-          messages: params.messages,
-          stream: true,
-        };
-        if (providerRoutingParams) {
-          payload.provider = providerRoutingParams;
-        }
-        if (params.tools && params.tools.length > 0) {
-          payload.tools = params.tools;
-        }
-        if (includeOptionalFields) {
-          payload.stream_options = { include_usage: true };
-          if (params.reasoningEffort) {
-            payload.reasoning_effort = params.reasoningEffort;
-          }
-        }
-        return payload;
-      };
-
-      let response = await fetchWithProxy(
-        endpoint,
-        {
-          method: "POST",
-          headers,
-          body: JSON.stringify(buildBody(true)),
-          signal: params.signal,
-        },
-        params.proxyUrl,
-        params.timeoutMs,
-      );
-      params.onResponseHeaders?.(response.headers);
-
-      // Single fallback retry without stream_options / reasoning_effort if server rejects with 400
-      if (response.status === 400) {
-        await response.body?.cancel().catch(() => {});
-        response = await fetchWithProxy(
-          endpoint,
-          {
-            method: "POST",
-            headers,
-            body: JSON.stringify(buildBody(false)),
-            signal: params.signal,
-          },
-          params.proxyUrl,
-          params.timeoutMs,
-        );
-        params.onResponseHeaders?.(response.headers);
-      }
-
-      if (!response.ok) {
-        const errBody = await response.text().catch(() => "");
-        throw new OpenAiHttpError(response.status, errBody);
-      }
-
-      const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
-
-      // Non-SSE JSON fallback
-      if (contentType.includes("application/json")) {
-        const rawText = await response.text();
-        const payload = asRecord(JSON.parse(rawText));
-        const choices = Array.isArray(payload?.choices) ? payload.choices : [];
-        const firstChoice = asRecord(choices[0]);
-        const message = asRecord(firstChoice?.message);
-
-        const reasoning =
-          extractTextContent(message?.reasoning_content) ||
-          extractTextContent(message?.reasoning);
-        const text = extractTextContent(message?.content);
-        const finishReason =
-          typeof firstChoice?.finish_reason === "string" ? firstChoice.finish_reason : null;
-        const usage = parseUsageRecord(payload?.usage);
-
-        if (reasoning) {
-          params.onEvent?.({ type: "reasoning_delta", text: reasoning });
-        }
-        if (text) {
-          params.onEvent?.({ type: "text_delta", text });
-        }
-
-        const toolCalls: OpenAiToolCall[] = [];
-        if (Array.isArray(message?.tool_calls)) {
-          message.tool_calls.forEach((rawCall, index) => {
-            const rec = asRecord(rawCall);
-            const fn = asRecord(rec?.function);
-            const id = typeof rec?.id === "string" && rec.id ? rec.id : `call_${index}`;
-            const name = typeof fn?.name === "string" ? fn.name : "";
-            const args =
-              typeof fn?.arguments === "string"
-                ? fn.arguments
-                : fn?.arguments !== undefined
-                  ? JSON.stringify(fn.arguments)
-                  : "{}";
-            if (name) {
-              toolCalls.push({
-                id,
-                type: "function",
-                function: { name, arguments: args },
-              });
-              params.onEvent?.({
-                type: "tool_call_delta",
-                index,
-                id,
-                name,
-                argumentsDelta: args,
-              });
-            }
-          });
-        }
-
-        if (usage) {
-          params.onEvent?.({ type: "usage", usage });
-        }
-        params.onEvent?.({ type: "finish", reason: finishReason });
-
-        return { text, reasoning, toolCalls, usage, finishReason };
-      }
-
-      // SSE stream parsing
-      let fullText = "";
-      let fullReasoning = "";
-      let finalUsage: OpenAiUsage | null = null;
-      let finishReason: string | null = null;
-      const toolCallsByIndex = new Map<
-        number,
-        { id: string; name: string; arguments: string }
-      >();
-
-      const processJsonPayload = (rawJson: string): void => {
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(rawJson);
-        } catch {
-          return;
-        }
-        const rec = asRecord(parsed);
-        if (!rec) return;
-
-        const maybeUsage = parseUsageRecord(rec.usage);
-        if (maybeUsage) {
-          finalUsage = maybeUsage;
-          params.onEvent?.({ type: "usage", usage: maybeUsage });
-        }
-
-        const choices = Array.isArray(rec.choices) ? rec.choices : [];
-        const firstChoice = asRecord(choices[0]);
-        if (!firstChoice) return;
-
-        const delta = asRecord(firstChoice.delta);
-        if (delta) {
-          const reasoningDelta =
-            extractTextContent(delta.reasoning_content) || extractTextContent(delta.reasoning);
-          if (reasoningDelta) {
-            fullReasoning += reasoningDelta;
-            params.onEvent?.({ type: "reasoning_delta", text: reasoningDelta });
-          }
-
-          const contentDelta = extractTextContent(delta.content);
-          if (contentDelta) {
-            fullText += contentDelta;
-            params.onEvent?.({ type: "text_delta", text: contentDelta });
-          }
-
-          if (Array.isArray(delta.tool_calls)) {
-            for (const rawToolDelta of delta.tool_calls) {
-              const td = asRecord(rawToolDelta);
-              if (!td) continue;
-              const index = typeof td.index === "number" ? td.index : 0;
-              const existing = toolCallsByIndex.get(index) ?? {
-                id: "",
-                name: "",
-                arguments: "",
-              };
-
-              const idDelta = typeof td.id === "string" ? td.id : undefined;
-              const fn = asRecord(td.function);
-              const nameDelta = typeof fn?.name === "string" ? fn.name : undefined;
-              const argsDelta = typeof fn?.arguments === "string" ? fn.arguments : undefined;
-
-              if (idDelta) existing.id = idDelta;
-              if (nameDelta) existing.name += nameDelta;
-              if (argsDelta) existing.arguments += argsDelta;
-
-              toolCallsByIndex.set(index, existing);
-              params.onEvent?.({
-                type: "tool_call_delta",
-                index,
-                id: idDelta,
-                name: nameDelta,
-                argumentsDelta: argsDelta,
-              });
-            }
-          }
-        }
-
-        if (typeof firstChoice.finish_reason === "string" && firstChoice.finish_reason) {
-          finishReason = firstChoice.finish_reason;
-        }
-      };
-
-      const bodyStream = response.body;
-      if (bodyStream) {
-        const reader = bodyStream.getReader();
-        const decoder = new TextDecoder("utf-8");
-        let buffer = "";
-        let eventDataLines: string[] = [];
-        let streamDone = false;
-
-        const flushEvent = () => {
-          if (eventDataLines.length === 0) return;
-          const data = eventDataLines.join("\n").trim();
-          eventDataLines = [];
-          if (!data) return;
-          if (data === "[DONE]") {
-            streamDone = true;
-            return;
-          }
-          processJsonPayload(data);
-        };
-
-        const consumeLine = (line: string) => {
-          const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
-          if (clean === "") {
-            flushEvent();
-            return;
-          }
-          if (clean.startsWith(":")) {
-            return;
-          }
-          if (clean.startsWith("data:")) {
-            const payload = clean.slice(5).trimStart();
-            eventDataLines.push(payload);
-            return;
-          }
-        };
-
-        try {
-          while (!streamDone) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split("\n");
-            buffer = lines.pop() ?? "";
-            for (const line of lines) {
-              consumeLine(line);
-              if (streamDone) break;
-            }
-          }
-          buffer += decoder.decode();
-          if (!streamDone && buffer.length > 0) {
-            for (const line of buffer.split("\n")) {
-              consumeLine(line);
-              if (streamDone) break;
-            }
-          }
-          flushEvent();
-        } finally {
-          reader.releaseLock();
-        }
-      }
-
-      const toolCalls: OpenAiToolCall[] = Array.from(toolCallsByIndex.entries())
-        .sort(([a], [b]) => a - b)
-        .filter(([, entry]) => entry.name.trim().length > 0)
-        .map(([index, entry]) => ({
-          id: entry.id || `call_${index}`,
-          type: "function",
-          function: {
-            name: entry.name,
-            arguments: entry.arguments || "{}",
-          },
-        }));
-
-      params.onEvent?.({ type: "finish", reason: finishReason });
-
-      return {
-        text: fullText,
-        reasoning: fullReasoning,
-        toolCalls,
-        usage: finalUsage,
-        finishReason,
-      };
     },
 
     async transcribeAudio(params: TranscribeAudioParams): Promise<string> {
@@ -1384,7 +1804,10 @@ export function createFetchOpenAiClient(): OpenAiClient {
           const serialized = new Response(form);
           const contentType = serialized.headers.get("content-type");
           const bodyBuf = Buffer.from(await serialized.arrayBuffer());
-          const headers = buildAuthHeaders(params.apiKey, false, params.clientProfile);
+          const headers = buildAuthHeaders(params.apiKey, {
+            json: false,
+            clientProfile: params.clientProfile ?? undefined,
+          });
           if (contentType) {
             headers["Content-Type"] = contentType;
           }
@@ -1449,7 +1872,10 @@ export function createFetchOpenAiClient(): OpenAiClient {
       }
 
       const { systemPrompt, userPrompt } = buildVoiceChatPrompts(language, hint, customPrompt);
-      const headers = buildAuthHeaders(params.apiKey, true, params.clientProfile);
+      const headers = buildAuthHeaders(params.apiKey, {
+        json: true,
+        clientProfile: params.clientProfile ?? undefined,
+      });
       const endpoint = `${base}/chat/completions`;
 
       const postChat = async (

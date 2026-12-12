@@ -26,7 +26,9 @@
         "openrouter": "./icons/openrouter.svg",
         "cheapvibecode": "./icons/cheapvibecode.svg",
         "omniroute": "./icons/omniroute.svg",
-        "hcnsec": "./icons/hcnsec.svg"
+        "hcnsec": "./icons/hcnsec.svg",
+        "brand-cheapvibecode": "./icons/brand-cheapvibecode.svg",
+        "brand-xingchi": "./icons/brand-xingchi.svg"
       }
     },
     "server": "./server.ts",

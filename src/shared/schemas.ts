@@ -13,6 +13,41 @@ import {
   sanitizeProxyUrl,
   type ProxyProtocol,
 } from "./secret-utils.ts";
+import {
+  DEFAULT_OPENROUTER_DATA_COLLECTION,
+  DEFAULT_OPENROUTER_ROUTING_MODE,
+  DEFAULT_OPENROUTER_SORT,
+  MAX_OPENROUTER_PROVIDERS,
+  MAX_PROVIDER_NAME_LENGTH,
+  OPENROUTER_DATA_COLLECTION_IDS,
+  OPENROUTER_ROUTING_MODES,
+  OPENROUTER_SORT_IDS,
+  createDefaultOpenRouterRouting,
+  normalizeOpenRouterRouting,
+  normalizeProviderNames,
+  type OpenRouterDataCollection,
+  type OpenRouterRouting,
+  type OpenRouterRoutingMode,
+  type OpenRouterSortId,
+} from "./openrouter-constants.ts";
+
+export {
+  DEFAULT_OPENROUTER_DATA_COLLECTION,
+  DEFAULT_OPENROUTER_ROUTING_MODE,
+  DEFAULT_OPENROUTER_SORT,
+  MAX_OPENROUTER_PROVIDERS,
+  MAX_PROVIDER_NAME_LENGTH,
+  OPENROUTER_DATA_COLLECTION_IDS,
+  OPENROUTER_ROUTING_MODES,
+  OPENROUTER_SORT_IDS,
+  createDefaultOpenRouterRouting,
+  normalizeOpenRouterRouting,
+  normalizeProviderNames,
+  type OpenRouterDataCollection,
+  type OpenRouterRouting,
+  type OpenRouterRoutingMode,
+  type OpenRouterSortId,
+};
 
 export const PROVIDER_ID_REGEX = /^[a-z0-9][a-z0-9-]{1,63}$/;
 export const PROXY_ID_REGEX = /^[a-z0-9][a-z0-9-]{1,63}$/;
@@ -21,6 +56,103 @@ export const DEFAULT_REQUEST_TIMEOUT_SEC = 120;
 export const MIN_REQUEST_TIMEOUT_SEC = 5;
 export const MAX_REQUEST_TIMEOUT_SEC = 600;
 export const MAX_CACHED_MODELS = 200;
+export const MAX_MODEL_ROUTINGS = 100;
+export const MAX_PROVIDER_ORDER = 10;
+export const MIN_CONTEXT_WINDOW = 1000;
+export const MAX_CONTEXT_WINDOW = 10_000_000;
+
+export const API_MODES = [
+  "auto",
+  "chat-completions",
+  "responses",
+  "anthropic-messages",
+] as const;
+
+export type ApiMode = (typeof API_MODES)[number];
+export const DEFAULT_API_MODE: ApiMode = "chat-completions";
+export const apiModeSchema = z.preprocess(
+  (value) => {
+    if (value === "chat") return "chat-completions";
+    if (typeof value === "string" && (API_MODES as readonly string[]).includes(value)) return value;
+    return DEFAULT_API_MODE;
+  },
+  z.enum(API_MODES),
+);
+export const apiModeInputSchema = z.preprocess(
+  (value) => (value === "chat" ? "chat-completions" : value),
+  z.enum(API_MODES),
+);
+
+// Client profiles impersonate a known CLI client so endpoints that only allow
+// approved coding agents (Codex, OpenCode, ...) accept the request.
+export const CLIENT_PROFILES = ["generic", "codex", "opencode"] as const;
+export const CLIENT_PROFILE_IDS = CLIENT_PROFILES;
+
+export type ClientProfile = (typeof CLIENT_PROFILES)[number];
+export const DEFAULT_CLIENT_PROFILE: ClientProfile = "generic";
+export const clientProfileSchema = z.preprocess(
+  (val) => (val === null || val === undefined ? DEFAULT_CLIENT_PROFILE : val),
+  z.enum(CLIENT_PROFILES),
+);
+export const clientProfileInputSchema = z.enum(CLIENT_PROFILES);
+
+// OpenRouter accepts a per-request `provider` object. It pins a model to
+// concrete upstream providers: preferred order and whether OpenRouter may fall
+// back to other providers. The map key is a model id. The key "*" matches every
+// model of the provider.
+export const providerRoutingSchema = z.object({
+  order: z.array(z.string().trim().min(1).max(64)).max(MAX_PROVIDER_ORDER),
+  allowFallbacks: z.boolean().default(true),
+});
+
+export type ProviderRouting = z.infer<typeof providerRoutingSchema>;
+
+export const modelProviderRoutingSchema = z
+  .record(z.string().trim().min(1).max(200), providerRoutingSchema)
+  .default({});
+
+export const contextWindowSchema = z
+  .number()
+  .int()
+  .min(MIN_CONTEXT_WINDOW, `Context window must be at least ${MIN_CONTEXT_WINDOW} tokens.`)
+  .max(MAX_CONTEXT_WINDOW, `Context window must be at most ${MAX_CONTEXT_WINDOW} tokens.`);
+
+// Language preference for speech-to-text transcription.
+export const VOICE_LANGUAGE_IDS = ["ru", "auto", "en"] as const;
+export type VoiceLanguage = (typeof VOICE_LANGUAGE_IDS)[number];
+export const DEFAULT_VOICE_LANGUAGE: VoiceLanguage = "ru";
+export const voiceLanguageSchema = z.preprocess(
+  (val) =>
+    typeof val === "string" && (VOICE_LANGUAGE_IDS as readonly string[]).includes(val)
+      ? val
+      : DEFAULT_VOICE_LANGUAGE,
+  z.enum(VOICE_LANGUAGE_IDS),
+);
+export const voiceLanguageInputSchema = z.enum(VOICE_LANGUAGE_IDS);
+export const voiceFallbackModelsSchema = z.array(z.string().trim().min(1).max(200)).max(10);
+
+export const openRouterRoutingSchema = z.preprocess(
+  normalizeOpenRouterRouting,
+  z.object({
+    mode: z.enum(OPENROUTER_ROUTING_MODES),
+    order: z.array(z.string().max(MAX_PROVIDER_NAME_LENGTH)).max(MAX_OPENROUTER_PROVIDERS),
+    allowFallbacks: z.boolean(),
+    sort: z.enum(OPENROUTER_SORT_IDS),
+    requireParameters: z.boolean(),
+    dataCollection: z.enum(OPENROUTER_DATA_COLLECTION_IDS),
+  }),
+);
+
+export const openRouterRoutingInputSchema = z.object({
+  mode: z.enum(OPENROUTER_ROUTING_MODES).optional(),
+  order: z.array(z.string()).optional(),
+  allowFallbacks: z.boolean().optional(),
+  sort: z.enum(OPENROUTER_SORT_IDS).optional(),
+  requireParameters: z.boolean().optional(),
+  dataCollection: z.enum(OPENROUTER_DATA_COLLECTION_IDS).optional(),
+});
+
+export type OpenRouterRoutingInput = z.infer<typeof openRouterRoutingInputSchema>;
 
 export const providerIdSchema = z
   .string()
@@ -78,102 +210,6 @@ export type IconSource = (typeof ICON_SOURCE_IDS)[number];
 export const iconSourceSchema = z.enum(ICON_SOURCE_IDS);
 export const colorPresetIdSchema = z.enum(COLOR_PRESET_IDS);
 
-// Wire format for chat traffic: classic /chat/completions or the Responses API.
-export const API_MODE_IDS = ["chat", "responses"] as const;
-export type ApiMode = (typeof API_MODE_IDS)[number];
-export const DEFAULT_API_MODE: ApiMode = "chat";
-export const apiModeSchema = z.preprocess(
-  (val) => (typeof val === "string" && (API_MODE_IDS as readonly string[]).includes(val) ? val : DEFAULT_API_MODE),
-  z.enum(API_MODE_IDS),
-);
-export const apiModeInputSchema = z.enum(API_MODE_IDS);
-
-// Language preference for speech-to-text transcription.
-export const VOICE_LANGUAGE_IDS = ["ru", "auto", "en"] as const;
-export type VoiceLanguage = (typeof VOICE_LANGUAGE_IDS)[number];
-export const DEFAULT_VOICE_LANGUAGE: VoiceLanguage = "ru";
-export const voiceLanguageSchema = z.preprocess(
-  (val) =>
-    typeof val === "string" && (VOICE_LANGUAGE_IDS as readonly string[]).includes(val)
-      ? val
-      : DEFAULT_VOICE_LANGUAGE,
-  z.enum(VOICE_LANGUAGE_IDS),
-);
-export const voiceLanguageInputSchema = z.enum(VOICE_LANGUAGE_IDS);
-export const voiceFallbackModelsSchema = z.array(z.string().trim().min(1).max(200)).max(10);
-
-// Client fingerprint for gateways that accept only whitelisted coding CLIs.
-export const CLIENT_PROFILE_IDS = ["generic", "codex", "opencode"] as const;
-export type ClientProfile = (typeof CLIENT_PROFILE_IDS)[number];
-export const DEFAULT_CLIENT_PROFILE: ClientProfile = "generic";
-export const clientProfileSchema = z.preprocess(
-  (val) =>
-    typeof val === "string" && (CLIENT_PROFILE_IDS as readonly string[]).includes(val)
-      ? val
-      : DEFAULT_CLIENT_PROFILE,
-  z.enum(CLIENT_PROFILE_IDS),
-);
-export const clientProfileInputSchema = z.enum(CLIENT_PROFILE_IDS);
-
-import {
-  DEFAULT_OPENROUTER_DATA_COLLECTION,
-  DEFAULT_OPENROUTER_ROUTING_MODE,
-  DEFAULT_OPENROUTER_SORT,
-  MAX_OPENROUTER_PROVIDERS,
-  MAX_PROVIDER_NAME_LENGTH,
-  OPENROUTER_DATA_COLLECTION_IDS,
-  OPENROUTER_ROUTING_MODES,
-  OPENROUTER_SORT_IDS,
-  createDefaultOpenRouterRouting,
-  normalizeOpenRouterRouting,
-  normalizeProviderNames,
-  type OpenRouterDataCollection,
-  type OpenRouterRouting,
-  type OpenRouterRoutingMode,
-  type OpenRouterSortId,
-} from "./openrouter-constants.ts";
-
-export {
-  DEFAULT_OPENROUTER_DATA_COLLECTION,
-  DEFAULT_OPENROUTER_ROUTING_MODE,
-  DEFAULT_OPENROUTER_SORT,
-  MAX_OPENROUTER_PROVIDERS,
-  MAX_PROVIDER_NAME_LENGTH,
-  OPENROUTER_DATA_COLLECTION_IDS,
-  OPENROUTER_ROUTING_MODES,
-  OPENROUTER_SORT_IDS,
-  createDefaultOpenRouterRouting,
-  normalizeOpenRouterRouting,
-  normalizeProviderNames,
-  type OpenRouterDataCollection,
-  type OpenRouterRouting,
-  type OpenRouterRoutingMode,
-  type OpenRouterSortId,
-};
-
-export const openRouterRoutingSchema = z.preprocess(
-  normalizeOpenRouterRouting,
-  z.object({
-    mode: z.enum(OPENROUTER_ROUTING_MODES),
-    order: z.array(z.string().max(MAX_PROVIDER_NAME_LENGTH)).max(MAX_OPENROUTER_PROVIDERS),
-    allowFallbacks: z.boolean(),
-    sort: z.enum(OPENROUTER_SORT_IDS),
-    requireParameters: z.boolean(),
-    dataCollection: z.enum(OPENROUTER_DATA_COLLECTION_IDS),
-  }),
-);
-
-export const openRouterRoutingInputSchema = z.object({
-  mode: z.enum(OPENROUTER_ROUTING_MODES).optional(),
-  order: z.array(z.string()).optional(),
-  allowFallbacks: z.boolean().optional(),
-  sort: z.enum(OPENROUTER_SORT_IDS).optional(),
-  requireParameters: z.boolean().optional(),
-  dataCollection: z.enum(OPENROUTER_DATA_COLLECTION_IDS).optional(),
-});
-
-export type OpenRouterRoutingInput = z.infer<typeof openRouterRoutingInputSchema>;
-
 export const iconTintSchema = z.object({
   light: z.string().min(1),
   dark: z.string().min(1),
@@ -197,8 +233,13 @@ export const storedProviderConfigSchema = z.object({
   id: providerIdSchema,
   displayName: displayNameSchema,
   baseUrl: baseUrlSchema,
+  apiMode: apiModeSchema.default(DEFAULT_API_MODE),
+  clientProfile: clientProfileSchema.default(DEFAULT_CLIENT_PROFILE),
   proxyId: proxyIdSchema.nullable(),
   defaultModel: z.string().trim().min(1).max(200).nullable(),
+  modelProviderRouting: modelProviderRoutingSchema,
+  contextWindow: contextWindowSchema.nullable().default(null),
+  discoverModels: z.boolean().default(true),
   requestTimeoutSec: z
     .number()
     .int()
@@ -208,12 +249,8 @@ export const storedProviderConfigSchema = z.object({
   iconName: providerIconNameSchema,
   iconColorId: colorPresetIdSchema.nullable(),
   iconSource: iconSourceSchema.default("auto"),
-  apiMode: apiModeSchema,
-  clientProfile: clientProfileSchema,
   // Self-imposed 30-day output-token budget; null hides the usage window.
   tokenBudget: z.number().int().min(0).max(1_000_000_000).nullable().default(null),
-  // Manual context window when the endpoint's /models does not report one.
-  contextWindow: z.number().int().min(1000).max(10_000_000).nullable().default(null),
   // Optional model ID used for BB voice input transcription (STT).
   voiceModel: z.string().trim().min(1).max(200).nullable().default(null),
   // Ordered fallback STT models tried on transient upstream failures or timeouts.
@@ -233,22 +270,24 @@ export interface StoredProviderConfig {
   id: string;
   displayName: string;
   baseUrl: string;
+  apiMode: ApiMode;
+  clientProfile: ClientProfile;
   proxyId: string | null;
   defaultModel: string | null;
+  modelProviderRouting?: Record<string, ProviderRouting>;
+  contextWindow: number | null;
+  discoverModels?: boolean;
   requestTimeoutSec: number;
   enabled: boolean;
   iconName: ProviderIconName;
   iconColorId: ColorPresetId | null;
   iconSource?: IconSource;
-  apiMode: ApiMode;
-  clientProfile: ClientProfile;
-  tokenBudget: number | null;
-  contextWindow: number | null;
-  voiceModel: string | null;
-  voiceFallbackModels: string[];
-  voiceLanguage: VoiceLanguage;
-  voicePrompt: string | null;
-  openRouterRouting: OpenRouterRouting;
+  tokenBudget?: number | null;
+  voiceModel?: string | null;
+  voiceFallbackModels?: string[];
+  voiceLanguage?: VoiceLanguage;
+  voicePrompt?: string | null;
+  openRouterRouting?: OpenRouterRouting;
   verification: ProviderVerificationState;
   createdAt: string;
   updatedAt: string;
@@ -349,3 +388,66 @@ export function createEmptyPluginSecrets(): PersistedPluginSecrets {
 }
 
 export const DEFAULT_PROVIDER_ICON = DEFAULT_ICON_NAME;
+
+const MODEL_ROUTING_WILDCARD = "*";
+
+export function normalizeModelRoutingKey(modelId: string): string {
+  return modelId.trim().slice(0, 200);
+}
+
+export function normalizeProviderRouting(input: ProviderRouting | null | undefined): ProviderRouting | null {
+  if (!input) return null;
+  const order: string[] = [];
+  for (const raw of input.order) {
+    const slug = raw.trim().toLowerCase();
+    if (slug.length === 0) continue;
+    if (order.includes(slug)) continue;
+    order.push(slug);
+    if (order.length >= MAX_PROVIDER_ORDER) break;
+  }
+  if (order.length === 0) return null;
+  return { order, allowFallbacks: input.allowFallbacks !== false };
+}
+
+export function normalizeModelProviderRouting(
+  input: Record<string, ProviderRouting> | null | undefined,
+): Record<string, ProviderRouting> {
+  const out: Record<string, ProviderRouting> = {};
+  if (!input) return out;
+  for (const [rawModel, rawRouting] of Object.entries(input)) {
+    const model = normalizeModelRoutingKey(rawModel);
+    if (model.length === 0) continue;
+    const parsed = providerRoutingSchema.safeParse(rawRouting);
+    if (!parsed.success) continue;
+    const routing = normalizeProviderRouting(parsed.data);
+    if (!routing) continue;
+    out[model] = routing;
+    if (Object.keys(out).length >= MAX_MODEL_ROUTINGS) break;
+  }
+  return out;
+}
+
+export function isOpenRouterProvider(provider: {
+  readonly baseUrl: string;
+  readonly displayName?: string;
+}): boolean {
+  return (
+    /openrouter/i.test(provider.baseUrl) ||
+    (typeof provider.displayName === "string" && /openrouter/i.test(provider.displayName))
+  );
+}
+
+/**
+ * Routing for a model. Returns null when the provider is not OpenRouter or the
+ * model has no route. An exact model match wins over the "*" wildcard.
+ */
+export function resolveModelProviderRouting(
+  provider: StoredProviderConfig,
+  modelId: string,
+): ProviderRouting | null {
+  if (!isOpenRouterProvider(provider)) return null;
+  const routes = provider.modelProviderRouting ?? {};
+  const direct = routes[modelId.trim()];
+  if (direct) return direct;
+  return routes[MODEL_ROUTING_WILDCARD] ?? null;
+}
