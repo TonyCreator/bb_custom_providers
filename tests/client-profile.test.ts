@@ -227,7 +227,7 @@ describe("Codex CLI client profile", () => {
     assert.equal(headers.originator, "opencode");
     assert.equal(headers["x-opencode-version"], "0.15.0");
     assert.match(String(headers["user-agent"]), /^opencode\/0\.15\.0 \(.+; .+\)$/);
-    assert.equal(headers.session_id, undefined);
+    assert.equal(headers.session_id, "thr_profile");
     assert.equal(headers.version, undefined);
   });
 

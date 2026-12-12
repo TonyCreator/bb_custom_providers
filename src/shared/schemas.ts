@@ -35,7 +35,10 @@ export const API_MODES = [
 
 export type ApiMode = (typeof API_MODES)[number];
 export const DEFAULT_API_MODE: ApiMode = "chat-completions";
-export const apiModeSchema = z.enum(API_MODES);
+export const apiModeSchema = z.preprocess(
+  (value) => value === "chat" ? "chat-completions" : value,
+  z.enum(API_MODES),
+);
 
 // Client profiles impersonate a known CLI client so endpoints that only allow
 // approved coding agents (Codex, Claude Code, ...) accept the request.

@@ -157,6 +157,15 @@ export function buildOpenCodeClientHeaders(): Record<string, string> {
   };
 }
 
+export function buildClientProfileHeaders(
+  profile: ClientProfile,
+  sessionId: string,
+): Record<string, string> {
+  if (profile === "codex") return buildCodexClientHeaders(sessionId);
+  if (profile === "opencode") return { ...buildOpenCodeClientHeaders(), session_id: sessionId };
+  return {};
+}
+
 function buildAuthHeaders(
   apiKey: string | null | undefined,
   options?: {
@@ -185,7 +194,7 @@ function buildAuthHeaders(
   if (options?.clientProfile === "codex") {
     Object.assign(headers, buildCodexClientHeaders(options.sessionId ?? randomClientSessionId()));
   } else if (options?.clientProfile === "opencode") {
-    Object.assign(headers, buildOpenCodeClientHeaders());
+    Object.assign(headers, buildClientProfileHeaders("opencode", options.sessionId ?? randomClientSessionId()));
   }
   return headers;
 }
@@ -412,6 +421,14 @@ function splitSystemAndConversation(messages: readonly OpenAiChatMessage[]): {
     }
   }
   return { instructions: systemParts.join("\n\n"), rest };
+}
+
+export function toResponsesInput(messages: readonly OpenAiChatMessage[]): {
+  instructions: string;
+  input: unknown[];
+} {
+  const { instructions, rest } = splitSystemAndConversation(messages);
+  return { instructions, input: buildResponsesInput(rest) };
 }
 
 function buildResponsesInput(messages: readonly OpenAiChatMessage[]): unknown[] {
@@ -781,11 +798,13 @@ async function streamOpenAiResponsesApi(
       model: params.model,
       input,
       stream: true,
+      store: false,
     };
     if (instructions) {
       payload.instructions = instructions;
     }
     if (params.tools && params.tools.length > 0) {
+      payload.tool_choice = "auto";
       payload.tools = params.tools.map((t) => ({
         type: "function",
         name: t.function.name,

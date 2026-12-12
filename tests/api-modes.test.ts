@@ -562,6 +562,7 @@ describe("API modes, contextWindow, and discoverModels", () => {
             cachedModels: [],
           },
           createdAt: "2026-12-01T00:00:00.000Z",
+          apiMode: "chat",
           updatedAt: "2026-12-01T00:00:00.000Z",
         } as never,
       ],
