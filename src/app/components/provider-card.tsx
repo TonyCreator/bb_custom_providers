@@ -1,14 +1,17 @@
 // TypeScript | src/app/components/provider-card.tsx | Card displaying a custom provider status, icon tint, proxy badge, and actions
 
 import { experimental_Icon as BbIcon } from "@get-bb/plugin-sdk/app";
+import { detectBrandLogo, getBrandLogoByIconName } from "../../shared/palette.ts";
 import { resolveThemeTint, useIsDarkTheme, type ProviderView } from "../types.ts";
 
 export interface ProviderCardProps {
   pluginId: string;
   provider: ProviderView;
+  isActiveVoice?: boolean;
   testing: boolean;
   busy: boolean;
   onTest: (provider: ProviderView) => void;
+  onSelectForVoice?: (provider: ProviderView) => void;
   onEditAppearance: (provider: ProviderView) => void;
   onEdit: (provider: ProviderView) => void;
   onToggle: (provider: ProviderView, enabled: boolean) => void;
@@ -18,9 +21,11 @@ export interface ProviderCardProps {
 export function ProviderCard({
   pluginId,
   provider,
+  isActiveVoice = false,
   testing,
   busy,
   onTest,
+  onSelectForVoice,
   onEditAppearance,
   onEdit,
   onToggle,
@@ -28,8 +33,11 @@ export function ProviderCard({
 }: ProviderCardProps) {
   const isDark = useIsDarkTheme();
   const iconColor = resolveThemeTint(provider.iconTint, isDark);
+  const brandMeta = getBrandLogoByIconName(provider.iconName);
   const canCustomizeAppearance =
-    provider.verification.status === "verified" || provider.iconColorId !== null;
+    provider.verification.status === "verified" ||
+    provider.iconColorId !== null ||
+    detectBrandLogo(provider) !== null;
 
   const statusBadge = (() => {
     switch (provider.verification.status) {
@@ -71,7 +79,7 @@ export function ProviderCard({
           <div
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-background"
             style={{ color: iconColor }}
-            title={`Иконка: ${provider.iconName}`}
+            title={brandMeta ? `Логотип: ${brandMeta.label}` : `Иконка: ${provider.iconName}`}
           >
             <BbIcon
               name={`${pluginId}/${provider.iconName}`}
@@ -125,6 +133,13 @@ export function ProviderCard({
                 </span>
               )}
 
+              {provider.voiceModel && (
+                <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
+                  Голос ({(provider.voiceLanguage ?? "ru").toUpperCase()}): {provider.voiceModel}
+                  {isActiveVoice ? " · Активен" : ""}
+                </span>
+              )}
+
               <span className="rounded-md bg-muted/60 px-2 py-0.5">
                 {provider.apiMode === "responses" ? "Responses API" : "Chat Completions"}
               </span>
@@ -134,6 +149,17 @@ export function ProviderCard({
                   Профиль: {provider.clientProfile === "codex" ? "Codex CLI" : "OpenCode"}
                 </span>
               )}
+
+              {provider.openRouterRouting.mode !== "auto" &&
+                provider.openRouterRouting.order.length > 0 && (
+                  <span className="rounded-md bg-indigo-500/15 px-2 py-0.5 font-mono text-[11px] text-indigo-700 dark:text-indigo-300">
+                    {provider.openRouterRouting.mode === "only"
+                      ? `OpenRouter: только ${provider.openRouterRouting.order.join(", ")}`
+                      : `OpenRouter: ${provider.openRouterRouting.order.join(" → ")}${
+                          provider.openRouterRouting.allowFallbacks ? "" : " (без fallback)"
+                        }`}
+                  </span>
+                )}
 
               <span className="rounded-md bg-muted/60 px-2 py-0.5">
                 Таймаут: {provider.requestTimeoutSec} с
@@ -151,6 +177,17 @@ export function ProviderCard({
           >
             {testing ? "Проверка..." : "Проверить"}
           </button>
+
+          {provider.enabled && provider.voiceModel && !isActiveVoice && onSelectForVoice && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onSelectForVoice(provider)}
+              className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+            >
+              Для голоса
+            </button>
+          )}
 
           <button
             type="button"

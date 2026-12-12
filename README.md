@@ -48,6 +48,15 @@ All configuration and secrets are stored per-installation in BB's plugin `dataDi
    - **Default Model**: Optional fallback model used if `/models` is unreachable.
 3. Click **Test Connection** (`GET <baseUrl>/models`). Active providers are registered dynamically in BB without restarting or reloading the plugin, with isolated `model/list` catalogs per provider.
 
+## Responses API and Client Profiles
+
+Some gateways disable `POST /chat/completions` and accept only whitelisted coding clients. Two provider settings cover that:
+
+- **API mode** — `chat` (default) keeps `/chat/completions`; `responses` sends the OpenAI Responses API (`POST /responses`). The plugin converts chat history into `input` items, flattens tool definitions, and streams text, reasoning, function calls, and usage back to BB.
+- **Client profile** — `generic` (default), `codex`, or `opencode`. A profile adds the headers that CLI sends (`originator`, `User-Agent`, `version`). The Codex profile also sends the BB thread id as `session_id`, so one thread looks like one Codex session.
+
+Both settings live in the provider form and travel with the provider config. Example: `lamer` (`https://api.xingchiapi.com/v1`) needs API mode `responses` and client profile `codex`. That gateway answers `400 chat_completions_disabled` to chat completions and `403 client_not_allowed` to plain clients.
+
 ## Colored Icons
 
 - New providers start in `unverified` state with a neutral `iconTint`.
@@ -59,3 +68,32 @@ All configuration and secrets are stored per-installation in BB's plugin `dataDi
 1. Switch to the **«Прокси»** tab to create named proxy profiles supporting `http://`, `https://`, `socks5://`, and `socks5h://` (with optional separate username/password).
 2. Use **Test Proxy** to verify connectivity and latency.
 3. Assign the same proxy profile to multiple providers. Updating a proxy's URL or credentials immediately applies to all linked providers; deleting a linked proxy prompts for confirmation and safely unbinds `proxyId` without deleting the providers.
+
+## Throughput and Limits
+
+The plugin measures every model request in the provider bridge and shows the result inside the thread composer.
+
+- **Composer action row.** The plugin adds one composer action, «Скорость и контекст», through `app.composer.customize`. bb draws it in the composer's action row right before the voice, stop and send controls, so it sits inside the input box next to the microphone. It shows the rate of the thread's last request as `N t/s` and a circular dial of the session's context fill with the percent beside it. The collapsed single-line composer hides plugin actions, as it hides bb's own `+` menu.
+- **Context colours.** The dial is green below 60%, amber from 60% to 85%, and red at 85% and above. Hover it for used and total tokens.
+- **Panel strip.** The «Скорость и лимиты» strip above the panel tabs shows, per provider, the last and average rate, total measured output, the number of samples, and every known quota window.
+
+### How a rate is measured
+
+The bridge records each request: start, first streamed token, end, and the provider's `usage.outputTokens` (an estimate from the visible text when a gateway streams no usage block).
+
+- When the stream covers at least 60% of the request, the rate uses the streaming window only, so the first-token wait is excluded (`окно: поток`).
+- A gateway that buffers the whole body or answers with one JSON object has no streaming window; the rate then covers the whole request (`окно: весь запрос`).
+
+Samples live in `<bridge-data>/speed-stats.jsonl`, which the plugin keeps at 4000 rows. Two RPC methods read them: `speed_stats` for one thread and `speed_overview` for every provider.
+
+### Context fill
+
+The bridge records `used` and `size` per thread into `<bridge-data>/context-usage.json` and reads the window from the provider's `/models` answer (`context_length`, `context_window`, `max_context_length`, or `max_model_len`). Set «Контекстное окно модели (токены)» in the provider form when the endpoint reports no window. The RPC method `context_usage` returns the fill; the composer falls back to bb's own context record when the plugin has none.
+
+### Limit windows
+
+- **Antigravity account.** Hover over the context dial or generation rate in an Antigravity ACP thread to see remaining quotas and reset times. The server resolves the thread’s machine and runs its installed `agy-pool-bin.mjs`, pinning the thread-mapped or active account and preserving the pool’s proxy environment. A pool failure never falls back to a direct request. Hosts without a pool use BB’s native ACP quota reader, or an explicit CLI override scoped by `antigravityUsageCliHostId` and `antigravityUsageCliPath` in plugin settings. This supports installations where a newer `agy` rejects quota requests but an installed older CLI still works through the same VPN. The Windows installation uses `C:\Users\danik\.local\bin\agy.exe` (1.5.25); generation and quota probes both use `tun2`. The card shows a status if the machine or route is unavailable.
+- **Provider headers.** Any `*ratelimit-limit-*`, `*ratelimit-remaining-*`, and `*ratelimit-reset-*` header is parsed into a window with a percent and a reset time, and stored in `<bridge-data>/rate-limits.json`.
+- **Token budget.** A provider form field «Бюджет вывода за 30 дней (токены)» counts the plugin's own measurements against a budget you set. Leave it empty for no window.
+
+Both reach BB through the `provider/usage` bridge request, so the bundled **Provider usage** card (sidebar footer and Settings → Installed plugins) lists each custom provider with its windows. `bb settings usage --json` prints the same data from the CLI.

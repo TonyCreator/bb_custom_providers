@@ -73,21 +73,106 @@ export const rawProxyUrlSchema = z
   });
 
 export const providerIconNameSchema = z.enum(ICON_NAMES);
+export const ICON_SOURCE_IDS = ["auto", "manual"] as const;
+export type IconSource = (typeof ICON_SOURCE_IDS)[number];
+export const iconSourceSchema = z.enum(ICON_SOURCE_IDS);
 export const colorPresetIdSchema = z.enum(COLOR_PRESET_IDS);
 
 // Wire format for chat traffic: classic /chat/completions or the Responses API.
 export const API_MODE_IDS = ["chat", "responses"] as const;
 export type ApiMode = (typeof API_MODE_IDS)[number];
 export const DEFAULT_API_MODE: ApiMode = "chat";
-export const apiModeSchema = z.enum(API_MODE_IDS).default(DEFAULT_API_MODE);
+export const apiModeSchema = z.preprocess(
+  (val) => (typeof val === "string" && (API_MODE_IDS as readonly string[]).includes(val) ? val : DEFAULT_API_MODE),
+  z.enum(API_MODE_IDS),
+);
 export const apiModeInputSchema = z.enum(API_MODE_IDS);
+
+// Language preference for speech-to-text transcription.
+export const VOICE_LANGUAGE_IDS = ["ru", "auto", "en"] as const;
+export type VoiceLanguage = (typeof VOICE_LANGUAGE_IDS)[number];
+export const DEFAULT_VOICE_LANGUAGE: VoiceLanguage = "ru";
+export const voiceLanguageSchema = z.preprocess(
+  (val) =>
+    typeof val === "string" && (VOICE_LANGUAGE_IDS as readonly string[]).includes(val)
+      ? val
+      : DEFAULT_VOICE_LANGUAGE,
+  z.enum(VOICE_LANGUAGE_IDS),
+);
+export const voiceLanguageInputSchema = z.enum(VOICE_LANGUAGE_IDS);
+export const voiceFallbackModelsSchema = z.array(z.string().trim().min(1).max(200)).max(10);
 
 // Client fingerprint for gateways that accept only whitelisted coding CLIs.
 export const CLIENT_PROFILE_IDS = ["generic", "codex", "opencode"] as const;
 export type ClientProfile = (typeof CLIENT_PROFILE_IDS)[number];
 export const DEFAULT_CLIENT_PROFILE: ClientProfile = "generic";
-export const clientProfileSchema = z.enum(CLIENT_PROFILE_IDS).default(DEFAULT_CLIENT_PROFILE);
+export const clientProfileSchema = z.preprocess(
+  (val) =>
+    typeof val === "string" && (CLIENT_PROFILE_IDS as readonly string[]).includes(val)
+      ? val
+      : DEFAULT_CLIENT_PROFILE,
+  z.enum(CLIENT_PROFILE_IDS),
+);
 export const clientProfileInputSchema = z.enum(CLIENT_PROFILE_IDS);
+
+import {
+  DEFAULT_OPENROUTER_DATA_COLLECTION,
+  DEFAULT_OPENROUTER_ROUTING_MODE,
+  DEFAULT_OPENROUTER_SORT,
+  MAX_OPENROUTER_PROVIDERS,
+  MAX_PROVIDER_NAME_LENGTH,
+  OPENROUTER_DATA_COLLECTION_IDS,
+  OPENROUTER_ROUTING_MODES,
+  OPENROUTER_SORT_IDS,
+  createDefaultOpenRouterRouting,
+  normalizeOpenRouterRouting,
+  normalizeProviderNames,
+  type OpenRouterDataCollection,
+  type OpenRouterRouting,
+  type OpenRouterRoutingMode,
+  type OpenRouterSortId,
+} from "./openrouter-constants.ts";
+
+export {
+  DEFAULT_OPENROUTER_DATA_COLLECTION,
+  DEFAULT_OPENROUTER_ROUTING_MODE,
+  DEFAULT_OPENROUTER_SORT,
+  MAX_OPENROUTER_PROVIDERS,
+  MAX_PROVIDER_NAME_LENGTH,
+  OPENROUTER_DATA_COLLECTION_IDS,
+  OPENROUTER_ROUTING_MODES,
+  OPENROUTER_SORT_IDS,
+  createDefaultOpenRouterRouting,
+  normalizeOpenRouterRouting,
+  normalizeProviderNames,
+  type OpenRouterDataCollection,
+  type OpenRouterRouting,
+  type OpenRouterRoutingMode,
+  type OpenRouterSortId,
+};
+
+export const openRouterRoutingSchema = z.preprocess(
+  normalizeOpenRouterRouting,
+  z.object({
+    mode: z.enum(OPENROUTER_ROUTING_MODES),
+    order: z.array(z.string().max(MAX_PROVIDER_NAME_LENGTH)).max(MAX_OPENROUTER_PROVIDERS),
+    allowFallbacks: z.boolean(),
+    sort: z.enum(OPENROUTER_SORT_IDS),
+    requireParameters: z.boolean(),
+    dataCollection: z.enum(OPENROUTER_DATA_COLLECTION_IDS),
+  }),
+);
+
+export const openRouterRoutingInputSchema = z.object({
+  mode: z.enum(OPENROUTER_ROUTING_MODES).optional(),
+  order: z.array(z.string()).optional(),
+  allowFallbacks: z.boolean().optional(),
+  sort: z.enum(OPENROUTER_SORT_IDS).optional(),
+  requireParameters: z.boolean().optional(),
+  dataCollection: z.enum(OPENROUTER_DATA_COLLECTION_IDS).optional(),
+});
+
+export type OpenRouterRoutingInput = z.infer<typeof openRouterRoutingInputSchema>;
 
 export const iconTintSchema = z.object({
   light: z.string().min(1),
@@ -122,8 +207,23 @@ export const storedProviderConfigSchema = z.object({
   enabled: z.boolean(),
   iconName: providerIconNameSchema,
   iconColorId: colorPresetIdSchema.nullable(),
+  iconSource: iconSourceSchema.default("auto"),
   apiMode: apiModeSchema,
   clientProfile: clientProfileSchema,
+  // Self-imposed 30-day output-token budget; null hides the usage window.
+  tokenBudget: z.number().int().min(0).max(1_000_000_000).nullable().default(null),
+  // Manual context window when the endpoint's /models does not report one.
+  contextWindow: z.number().int().min(1000).max(10_000_000).nullable().default(null),
+  // Optional model ID used for BB voice input transcription (STT).
+  voiceModel: z.string().trim().min(1).max(200).nullable().default(null),
+  // Ordered fallback STT models tried on transient upstream failures or timeouts.
+  voiceFallbackModels: voiceFallbackModelsSchema.default([]),
+  // Target language optimization for voice transcription ("ru" | "auto" | "en").
+  voiceLanguage: voiceLanguageSchema.default(DEFAULT_VOICE_LANGUAGE),
+  // Optional terminology hint / extra instruction for STT prompts.
+  voicePrompt: z.string().trim().min(1).max(1000).nullable().default(null),
+  // OpenRouter provider routing sent as the `provider` request field.
+  openRouterRouting: openRouterRoutingSchema.default(createDefaultOpenRouterRouting()),
   verification: providerVerificationStateSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -139,8 +239,16 @@ export interface StoredProviderConfig {
   enabled: boolean;
   iconName: ProviderIconName;
   iconColorId: ColorPresetId | null;
+  iconSource?: IconSource;
   apiMode: ApiMode;
   clientProfile: ClientProfile;
+  tokenBudget: number | null;
+  contextWindow: number | null;
+  voiceModel: string | null;
+  voiceFallbackModels: string[];
+  voiceLanguage: VoiceLanguage;
+  voicePrompt: string | null;
+  openRouterRouting: OpenRouterRouting;
   verification: ProviderVerificationState;
   createdAt: string;
   updatedAt: string;

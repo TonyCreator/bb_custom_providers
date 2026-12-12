@@ -4,7 +4,17 @@ import {
   experimental_defineProviderBridge,
   type ProviderBridgeContext,
 } from "@get-bb/plugin-sdk/provider-bridge";
+import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import { createCustomProvidersBridge } from "./src/bridge/bridge.ts";
+import { readRoutedAntigravityUsage } from "./src/server/antigravity-host.ts";
+import { antigravityHostContract } from "./src/shared/antigravity-usage-contract.ts";
+
+export default experimental_defineHostEntry({
+  contract: antigravityHostContract,
+  handlers: {
+    routedUsage: ({ threadId, cliPath }, { signal }) => readRoutedAntigravityUsage(threadId, signal, cliPath),
+  },
+});
 
 let bridgeDataDir = "";
 

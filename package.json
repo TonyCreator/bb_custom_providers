@@ -22,7 +22,11 @@
         "cube": "./icons/cube.svg",
         "terminal": "./icons/terminal.svg",
         "layers": "./icons/layers.svg",
-        "orbit": "./icons/orbit.svg"
+        "orbit": "./icons/orbit.svg",
+        "openrouter": "./icons/openrouter.svg",
+        "cheapvibecode": "./icons/cheapvibecode.svg",
+        "omniroute": "./icons/omniroute.svg",
+        "hcnsec": "./icons/hcnsec.svg"
       }
     },
     "server": "./server.ts",

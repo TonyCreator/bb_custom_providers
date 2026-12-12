@@ -1,6 +1,7 @@
 // TypeScript | src/app/components/proxy-form.tsx | Modal form for creating or editing a reusable proxy profile
 
 import { useState, type FormEvent } from "react";
+import { FieldInput } from "./field.tsx";
 import type { ProxyView, TestProxyResult } from "../types.ts";
 
 export interface ProxyFormSubmitData {
@@ -125,73 +126,50 @@ export function ProxyForm({
         </div>
 
         <div className="space-y-3.5">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">
-              Название профиля *
-            </label>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Например, EU WireGuard или Office HTTP"
-              maxLength={80}
-              required
-              className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-            />
-          </div>
+          <FieldInput
+            label="Название профиля *"
+            value={name}
+            onChange={setName}
+            placeholder="Например, EU WireGuard или Office HTTP"
+            maxLength={80}
+            required
+          />
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">
-              URL прокси (http / https / socks5 / socks5h) *
-            </label>
-            <input
-              type="text"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="socks5h://127.0.0.1:1080 или http://proxy.example.com:8080"
-              required
-              className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-            />
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              Если в URL вставлены логин и пароль, они автоматически переносятся в защищённый файл
-              секретов (0600).
-            </p>
-          </div>
+          <FieldInput
+            label="URL прокси (http / https / socks5 / socks5h) *"
+            value={url}
+            onChange={setUrl}
+            placeholder="socks5h://127.0.0.1:1080"
+            required
+            mono
+            hint="Если в URL вставлены логин и пароль, они автоматически переносятся в защищённый файл секретов (0600)."
+          />
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Логин (опционально)
-              </label>
-              <input
-                type="text"
-                value={username}
-                disabled={clearAuth}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="user"
-                autoComplete="off"
-                className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-primary/40"
-              />
-            </div>
+            <FieldInput
+              label="Логин (опционально)"
+              value={username}
+              disabled={clearAuth}
+              onChange={setUsername}
+              placeholder="user"
+              autoComplete="off"
+              className="min-w-0"
+            />
 
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Пароль (опционально)
-              </label>
-              <input
-                type="password"
-                value={password}
-                disabled={clearAuth}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={
-                  mode === "edit" && initial?.passwordSet
-                    ? "Пароль задан — оставьте пустым"
-                    : "••••••"
-                }
-                autoComplete="off"
-                className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-primary/40"
-              />
-            </div>
+            <FieldInput
+              label="Пароль (опционально)"
+              type="password"
+              value={password}
+              disabled={clearAuth}
+              onChange={setPassword}
+              placeholder={
+                mode === "edit" && initial?.passwordSet
+                  ? "Пароль задан — оставьте пустым"
+                  : "••••••"
+              }
+              autoComplete="off"
+              className="min-w-0"
+            />
           </div>
 
           {mode === "edit" && initial?.hasAuth && (
@@ -211,18 +189,14 @@ export function ProxyForm({
             </label>
           )}
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">
-              URL для проверки (опционально)
-            </label>
-            <input
-              type="url"
-              value={probeUrl}
-              onChange={(e) => setProbeUrl(e.target.value)}
-              placeholder="https://example.com:443 (по умолчанию)"
-              className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-            />
-          </div>
+          <FieldInput
+            label="URL для проверки (опционально)"
+            type="url"
+            value={probeUrl}
+            onChange={setProbeUrl}
+            placeholder="https://example.com:443 (по умолчанию)"
+            mono
+          />
 
           <label className="inline-flex items-center gap-2 text-xs text-foreground">
             <input

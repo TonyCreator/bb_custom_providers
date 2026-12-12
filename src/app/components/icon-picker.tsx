@@ -3,6 +3,11 @@
 import { experimental_Icon as BbIcon } from "@get-bb/plugin-sdk/app";
 import { useState } from "react";
 import {
+  detectBrandLogo,
+  getBrandLogoByIconName,
+  isBrandIconName,
+} from "../../shared/palette.ts";
+import {
   resolveThemeTint,
   useIsDarkTheme,
   type ColorPreset,
@@ -31,11 +36,16 @@ export function IconPicker({
   onClose,
 }: IconPickerProps) {
   const isDark = useIsDarkTheme();
+  const detectedBrand = detectBrandLogo(provider);
   const [selectedIcon, setSelectedIcon] = useState<ProviderIconName>(provider.iconName);
   const [selectedColor, setSelectedColor] = useState<ColorPresetId>(
-    provider.iconColorId ?? palette[0]?.id ?? "emerald",
+    provider.iconColorId ?? detectedBrand?.colorId ?? palette[0]?.id ?? "emerald",
   );
 
+  const brandIcons = icons.filter((name) => isBrandIconName(name));
+  const genericIcons = icons.filter((name) => !isBrandIconName(name));
+  const selectedBrand = getBrandLogoByIconName(selectedIcon);
+  const selectedIconLabel = selectedBrand?.label ?? selectedIcon;
   const activePreset = palette.find((c) => c.id === selectedColor) ?? palette[0];
   const previewTint = activePreset?.tint ?? provider.iconTint;
 
@@ -77,7 +87,7 @@ export function IconPicker({
             <div>
               <div className="text-sm font-medium">{provider.displayName}</div>
               <div className="text-xs text-muted-foreground">
-                {activePreset?.label ?? selectedColor} · {selectedIcon}
+                {activePreset?.label ?? selectedColor} · {selectedIconLabel}
               </div>
             </div>
           </div>
@@ -108,10 +118,49 @@ export function IconPicker({
           </div>
         </div>
 
+        {brandIcons.length > 0 && (
+          <div className="mb-4">
+            <div className="mb-2 text-xs font-medium text-muted-foreground">Логотипы компаний</div>
+            <div className="grid grid-cols-4 gap-2">
+              {brandIcons.map((iconName) => {
+                const active = iconName === selectedIcon;
+                const brand = getBrandLogoByIconName(iconName);
+                const label = brand?.label ?? iconName;
+                return (
+                  <button
+                    key={iconName}
+                    type="button"
+                    onClick={() => {
+                      setSelectedIcon(iconName);
+                      if (provider.iconColorId === null && brand) {
+                        setSelectedColor(brand.colorId);
+                      }
+                    }}
+                    className={`flex flex-col items-center gap-1 rounded-lg border px-2 py-2 text-xs transition-colors ${
+                      active
+                        ? "border-primary bg-primary/10 text-foreground"
+                        : "border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground"
+                    }`}
+                  >
+                    <span style={{ color: resolveThemeTint(previewTint, isDark) }}>
+                      <BbIcon
+                        name={`${pluginId}/${iconName}`}
+                        className="h-4 w-4"
+                        aria-hidden="true"
+                      />
+                    </span>
+                    <span className="max-w-full truncate text-[11px]">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div className="mb-4">
-          <div className="mb-2 text-xs font-medium text-muted-foreground">Иконка</div>
+          <div className="mb-2 text-xs font-medium text-muted-foreground">Символы</div>
           <div className="grid grid-cols-4 gap-2">
-            {icons.map((iconName) => {
+            {genericIcons.map((iconName) => {
               const active = iconName === selectedIcon;
               return (
                 <button

@@ -1,0 +1,6 @@
+<!-- SVG | icons/hcnsec.svg | Monochrome HCNSEC company logo (from https://api.hcnsec.cn/logo.png) -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="20 20 140 140" fill="none">
+  <path fill="currentColor" d="M89 25 C52 29 25 58 25 90 C25 123 47 148 77 148 C87 148 92 138 85 130 C64 114 53 102 53 84 C53 60 66 40 89 25 Z"/>
+  <path fill="currentColor" d="M90 154 C127 150 153 121 153 90 C153 56 132 31 102 31 C92 31 87 41 94 49 C115 65 125 77 125 95 C125 119 113 139 90 154 Z"/>
+  <path fill="currentColor" d="M90 72 C92 84 96 88 107 90 C96 92 92 96 90 108 C88 96 84 92 73 90 C84 88 88 84 90 72 Z"/>
+</svg>

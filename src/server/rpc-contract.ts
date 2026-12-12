@@ -1,6 +1,7 @@
 // TypeScript | src/server/rpc-contract.ts | Typed RPC contract shared between server.ts and app.tsx
 
 import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { antigravityUsageInput, antigravityUsageOutput } from "../shared/antigravity-usage-contract.ts";
 import { z } from "zod";
 import {
   MAX_REQUEST_TIMEOUT_SEC,
@@ -11,6 +12,8 @@ import {
   colorPresetIdSchema,
   displayNameSchema,
   iconTintSchema,
+  openRouterRoutingInputSchema,
+  openRouterRoutingSchema,
   providerIconNameSchema,
   providerIdSchema,
   providerVerificationStateSchema,
@@ -18,6 +21,8 @@ import {
   proxyLastTestSchema,
   proxyProtocolSchema,
   rawProxyUrlSchema,
+  voiceFallbackModelsSchema,
+  voiceLanguageInputSchema,
 } from "../shared/schemas.ts";
 
 export const colorPresetSchema = z.object({
@@ -41,6 +46,13 @@ export const providerViewSchema = z.object({
   iconTint: iconTintSchema,
   apiMode: apiModeInputSchema,
   clientProfile: clientProfileInputSchema,
+  tokenBudget: z.number().int().nullable(),
+  contextWindow: z.number().int().nullable(),
+  voiceModel: z.string().nullable(),
+  voiceFallbackModels: voiceFallbackModelsSchema,
+  voiceLanguage: voiceLanguageInputSchema,
+  voicePrompt: z.string().nullable(),
+  openRouterRouting: openRouterRoutingSchema,
   apiKeySet: z.boolean(),
   apiKeyHint: z.string().nullable(),
   verification: providerVerificationStateSchema,
@@ -109,6 +121,118 @@ export const testProxyResultSchema = z.object({
 
 export type TestProxyResult = z.infer<typeof testProxyResultSchema>;
 
+export const speedSampleSchema = z.object({
+  providerId: z.string(),
+  providerName: z.string(),
+  threadId: z.string(),
+  providerTurnId: z.string(),
+  messageItemId: z.string().nullable(),
+  model: z.string().nullable(),
+  apiMode: z.string(),
+  startedAt: z.number(),
+  firstTokenAt: z.number().nullable(),
+  endedAt: z.number(),
+  outputTokens: z.number(),
+  reasoningTokens: z.number(),
+  estimated: z.boolean(),
+  chars: z.number(),
+  tps: z.number().nullable(),
+  ttftMs: z.number().nullable(),
+  windowBasis: z.enum(["stream", "request"]),
+  contextTokens: z.number().nullable(),
+});
+
+export type SpeedSampleView = z.infer<typeof speedSampleSchema>;
+
+export const usageWindowSchema = z.object({
+  label: z.string(),
+  usedPercent: z.number(),
+  resetsAt: z.string().nullable(),
+});
+
+export type UsageWindowView = z.infer<typeof usageWindowSchema>;
+
+export const providerSpeedSummarySchema = z.object({
+  providerId: z.string(),
+  displayName: z.string(),
+  sampleCount: z.number().int(),
+  lastTps: z.number().nullable(),
+  avgTps: z.number().nullable(),
+  totalOutputTokens: z.number(),
+  lastAt: z.number().nullable(),
+  windows: z.array(usageWindowSchema),
+});
+
+export type ProviderSpeedSummary = z.infer<typeof providerSpeedSummarySchema>;
+
+export const voiceServiceSelectionSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("automatic") }),
+  z.object({ mode: z.literal("off") }),
+  z.object({
+    mode: z.literal("service"),
+    pluginId: z.string(),
+    serviceId: z.string(),
+  }),
+]);
+
+export const voiceServiceEntrySchema = z.object({
+  id: z.string(),
+  displayName: z.string(),
+  pluginId: z.string(),
+  automaticRank: z.number().int().nullable(),
+  ready: z.boolean(),
+  statusMessage: z.string().nullable(),
+});
+
+export const voiceStateSchema = z.object({
+  selection: voiceServiceSelectionSchema,
+  services: z.array(voiceServiceEntrySchema),
+  ffmpegAvailable: z.boolean(),
+  bbAvailable: z.boolean(),
+});
+
+export type VoiceStateView = z.infer<typeof voiceStateSchema>;
+
+export const testVoiceResultSchema = z.object({
+  ok: z.boolean(),
+  latencyMs: z.number(),
+  model: z.string(),
+  transcript: z.string().nullable(),
+  error: z.string().nullable(),
+});
+
+export type TestVoiceResult = z.infer<typeof testVoiceResultSchema>;
+
+export const openRouterProviderInfoSchema = z.object({
+  name: z.string(),
+  slug: z.string(),
+});
+
+export const openRouterModelEndpointSchema = z.object({
+  providerName: z.string(),
+  slug: z.string(),
+  tag: z.string(),
+  label: z.string(),
+  quantization: z.string().nullable(),
+  contextLength: z.number().int().nullable(),
+  promptPrice: z.string().nullable(),
+  completionPrice: z.string().nullable(),
+});
+
+export const fetchOpenRouterCatalogResultSchema = z.object({
+  ok: z.boolean(),
+  providers: z.array(openRouterProviderInfoSchema),
+  modelEndpoints: z.array(openRouterModelEndpointSchema).nullable(),
+  modelError: z.string().nullable(),
+  error: z.string().nullable(),
+});
+
+export type FetchOpenRouterCatalogResult = z.infer<
+  typeof fetchOpenRouterCatalogResultSchema
+>;
+export type OpenRouterProviderInfoView = z.infer<typeof openRouterProviderInfoSchema>;
+export type OpenRouterModelEndpointView = z.infer<typeof openRouterModelEndpointSchema>;
+
 export const rpcContract = defineRpcContract({
   get_state: {
     input: z.null(),
@@ -139,6 +263,13 @@ export const rpcContract = defineRpcContract({
       enabled: z.boolean().optional(),
       apiMode: apiModeInputSchema.optional(),
       clientProfile: clientProfileInputSchema.optional(),
+      tokenBudget: z.number().int().min(0).max(1_000_000_000).nullable().optional(),
+      contextWindow: z.number().int().min(1000).max(10_000_000).nullable().optional(),
+      voiceModel: z.string().trim().max(200).nullable().optional(),
+      voiceFallbackModels: voiceFallbackModelsSchema.optional(),
+      voiceLanguage: voiceLanguageInputSchema.optional(),
+      voicePrompt: z.string().trim().max(1000).nullable().optional(),
+      openRouterRouting: openRouterRoutingInputSchema.optional(),
     }),
     output: z.object({
       provider: providerViewSchema,
@@ -164,6 +295,13 @@ export const rpcContract = defineRpcContract({
       iconColorId: colorPresetIdSchema.nullable().optional(),
       apiMode: apiModeInputSchema.optional(),
       clientProfile: clientProfileInputSchema.optional(),
+      tokenBudget: z.number().int().min(0).max(1_000_000_000).nullable().optional(),
+      contextWindow: z.number().int().min(1000).max(10_000_000).nullable().optional(),
+      voiceModel: z.string().trim().max(200).nullable().optional(),
+      voiceFallbackModels: voiceFallbackModelsSchema.optional(),
+      voiceLanguage: voiceLanguageInputSchema.optional(),
+      voicePrompt: z.string().trim().max(1000).nullable().optional(),
+      openRouterRouting: openRouterRoutingInputSchema.optional(),
     }),
     output: z.object({
       provider: providerViewSchema,
@@ -212,6 +350,13 @@ export const rpcContract = defineRpcContract({
     }),
     output: z.object({
       provider: providerViewSchema,
+    }),
+  },
+  apply_brand_logos: {
+    input: z.null(),
+    output: z.object({
+      updatedIds: z.array(z.string()),
+      providers: z.array(providerViewSchema),
     }),
   },
   list_proxies: {
@@ -269,5 +414,92 @@ export const rpcContract = defineRpcContract({
       timeoutMs: z.number().int().min(1000).max(60000).optional(),
     }),
     output: testProxyResultSchema,
+  },
+  antigravity_usage: {
+    input: antigravityUsageInput,
+    output: antigravityUsageOutput.nullable(),
+  },
+  speed_stats: {
+    input: z.object({
+      threadId: z.string().trim().min(1).max(120),
+      limit: z.number().int().min(1).max(500).optional(),
+    }),
+    output: z.object({
+      samples: z.array(speedSampleSchema),
+      updatedAt: z.number(),
+    }),
+    tags: () => ["state", "speed"],
+  },
+  context_usage: {
+    input: z.object({
+      threadId: z.string().trim().min(1).max(120),
+    }),
+    output: z.object({
+      used: z.number(),
+      size: z.number(),
+      providerId: z.string(),
+      at: z.number(),
+    }).nullable(),
+    tags: () => ["state", "context"],
+  },
+  speed_overview: {
+    input: z.null(),
+    output: z.object({
+      providers: z.array(providerSpeedSummarySchema),
+      updatedAt: z.number(),
+    }),
+    tags: () => ["state", "speed"],
+  },
+  get_voice_state: {
+    input: z.null(),
+    output: voiceStateSchema,
+    tags: () => ["state", "voice"],
+  },
+  configure_voice: {
+    input: z.object({
+      mode: z.enum(["automatic", "off", "service"]).default("service"),
+      pluginId: z.string().trim().min(1).optional(),
+      serviceId: z.string().trim().min(1).optional(),
+      providerId: providerIdSchema.optional(),
+      voiceModel: z.string().trim().max(200).nullable().optional(),
+      voiceFallbackModels: voiceFallbackModelsSchema.optional(),
+      voiceLanguage: voiceLanguageInputSchema.optional(),
+      voicePrompt: z.string().trim().max(1000).nullable().optional(),
+      enableProvider: z.boolean().optional(),
+    }),
+    output: z.object({
+      voiceState: voiceStateSchema,
+      provider: providerViewSchema.nullable(),
+    }),
+  },
+  test_voice: {
+    input: z.object({
+      providerId: providerIdSchema,
+      model: z.string().trim().min(1).max(200).optional(),
+      language: voiceLanguageInputSchema.optional(),
+      customPrompt: z.string().trim().max(1000).nullable().optional(),
+      audioBase64: z.string().min(1).max(16_000_000).optional(),
+      mimeType: z.string().trim().max(120).optional(),
+      fileName: z.string().trim().max(120).optional(),
+      hint: z.string().trim().max(300).optional(),
+    }),
+    output: testVoiceResultSchema,
+  },
+  fetch_openrouter_catalog: {
+    input: z.object({
+      id: providerIdSchema.optional(),
+      baseUrl: baseUrlSchema.optional(),
+      apiKey: z.string().optional(),
+      clearApiKey: z.boolean().optional(),
+      proxyId: proxyIdSchema.nullable().optional(),
+      requestTimeoutSec: z
+        .number()
+        .int()
+        .min(MIN_REQUEST_TIMEOUT_SEC)
+        .max(MAX_REQUEST_TIMEOUT_SEC)
+        .optional(),
+      model: z.string().trim().max(200).nullable().optional(),
+    }),
+    output: fetchOpenRouterCatalogResultSchema,
   },
 });

@@ -245,7 +245,9 @@ describe("server.ts RPC and dynamic provider registration", () => {
       const bridgeDir = resolveBridgeDataDir(tmp, "custom-providers");
       const configDump = fs.readFileSync(path.join(bridgeDir, CONFIG_FILE_NAME), "utf8");
       const secretsStat = fs.statSync(path.join(bridgeDir, SECRETS_FILE_NAME));
-      assert.equal(secretsStat.mode & 0o777, 0o600);
+      if (process.platform !== "win32") {
+        assert.equal(secretsStat.mode & 0o777, 0o600);
+      }
 
       for (const secret of [
         "sk-secret-provider-a-1111",

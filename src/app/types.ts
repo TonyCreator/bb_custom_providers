@@ -1,12 +1,20 @@
 // TypeScript | src/app/types.ts | Type-only RPC contract and UI view aliases for React frontend
 
 import type {
+  FetchOpenRouterCatalogResult,
   LinkedProviderSummary,
+  OpenRouterModelEndpointView,
+  OpenRouterProviderInfoView,
   PluginStateResponse,
+  ProviderSpeedSummary,
   ProviderView,
   ProxyView,
+  SpeedSampleView,
   TestProviderResult,
   TestProxyResult,
+  TestVoiceResult,
+  UsageWindowView,
+  VoiceStateView,
   rpcContract,
 } from "../server/rpc-contract.ts";
 import type {
@@ -15,7 +23,15 @@ import type {
   IconTint,
   ProviderIconName,
 } from "../shared/palette.ts";
-import type { ApiMode, ClientProfile } from "../shared/schemas.ts";
+import type {
+  ApiMode,
+  ClientProfile,
+  OpenRouterDataCollection,
+  OpenRouterRouting,
+  OpenRouterRoutingMode,
+  OpenRouterSortId,
+  VoiceLanguage,
+} from "../shared/schemas.ts";
 
 export type CustomProvidersRpcContract = typeof rpcContract;
 
@@ -24,14 +40,27 @@ export type {
   ClientProfile,
   ColorPreset,
   ColorPresetId,
+  FetchOpenRouterCatalogResult,
   IconTint,
   LinkedProviderSummary,
+  OpenRouterDataCollection,
+  OpenRouterModelEndpointView,
+  OpenRouterProviderInfoView,
+  OpenRouterRouting,
+  OpenRouterRoutingMode,
+  OpenRouterSortId,
   PluginStateResponse,
   ProviderIconName,
+  ProviderSpeedSummary,
   ProviderView,
   ProxyView,
+  SpeedSampleView,
   TestProviderResult,
   TestProxyResult,
+  TestVoiceResult,
+  UsageWindowView,
+  VoiceLanguage,
+  VoiceStateView,
 };
 
 export function useIsDarkTheme(): boolean {

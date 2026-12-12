@@ -50,7 +50,9 @@ export function buildProviderDeclaration(
     experimental_visibility: "always",
     maintenance: {
       health: false,
-      usage: false,
+      // The bridge answers provider/usage from captured rate-limit headers, so
+      // bb's Provider usage card can list this provider's quota windows.
+      usage: true,
       installation: false,
     },
     capabilities: {

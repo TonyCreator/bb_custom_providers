@@ -2,12 +2,14 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
+import { detectBrandLogo } from "../shared/palette.ts";
 import { IconPicker } from "./components/icon-picker.tsx";
 import { ProviderCard } from "./components/provider-card.tsx";
 import { ProviderForm, type ProviderFormSubmitData } from "./components/provider-form.tsx";
 import type {
   ColorPreset,
   ColorPresetId,
+  FetchOpenRouterCatalogResult,
   ProviderIconName,
   ProviderView,
   ProxyView,
@@ -20,10 +22,12 @@ export interface ProvidersTabProps {
   proxies: readonly ProxyView[];
   palette: readonly ColorPreset[];
   icons: readonly ProviderIconName[];
+  activeVoiceProviderId?: string | null;
   onCreateProvider: (data: ProviderFormSubmitData) => Promise<void>;
   onUpdateProvider: (id: string, data: ProviderFormSubmitData) => Promise<void>;
   onToggleProvider: (id: string, enabled: boolean) => Promise<void>;
   onDeleteProvider: (id: string) => Promise<void>;
+  onSelectForVoice?: (provider: ProviderView) => Promise<void>;
   onTestProvider: (input: {
     id?: string;
     baseUrl?: string;
@@ -33,11 +37,21 @@ export interface ProvidersTabProps {
     requestTimeoutSec?: number;
     persistResult?: boolean;
   }) => Promise<TestProviderResult>;
+  onFetchOpenRouterCatalog: (input: {
+    id?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    clearApiKey?: boolean;
+    proxyId?: string | null;
+    requestTimeoutSec?: number;
+    model?: string | null;
+  }) => Promise<FetchOpenRouterCatalogResult>;
   onSetAppearance: (
     id: string,
     iconName: ProviderIconName,
     iconColorId: ColorPresetId,
   ) => Promise<void>;
+  onApplyBrandLogos?: () => Promise<string[]>;
 }
 
 export function ProvidersTab({
@@ -46,20 +60,47 @@ export function ProvidersTab({
   proxies,
   palette,
   icons,
+  activeVoiceProviderId = null,
   onCreateProvider,
   onUpdateProvider,
   onToggleProvider,
   onDeleteProvider,
+  onSelectForVoice,
   onTestProvider,
+  onFetchOpenRouterCatalog,
   onSetAppearance,
+  onApplyBrandLogos,
 }: ProvidersTabProps) {
   const [formState, setFormState] = useState<
     { mode: "create" } | { mode: "edit"; provider: ProviderView } | null
   >(null);
   const [appearanceProvider, setAppearanceProvider] = useState<ProviderView | null>(null);
   const [saving, setSaving] = useState(false);
+  const [applyingLogos, setApplyingLogos] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const hasMissingBrandLogos = providers.some((provider) => {
+    const brand = detectBrandLogo(provider);
+    return brand !== null && provider.iconName !== brand.id;
+  });
+
+  const handleApplyBrandLogos = async () => {
+    if (!onApplyBrandLogos) return;
+    setApplyingLogos(true);
+    try {
+      const updatedIds = await onApplyBrandLogos();
+      if (updatedIds.length > 0) {
+        toast.success(`Назначены логотипы для провайдеров: ${updatedIds.length}.`);
+      } else {
+        toast.success("Все распознанные провайдеры уже используют свои логотипы.");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setApplyingLogos(false);
+    }
+  };
 
   const handleSaveForm = async (data: ProviderFormSubmitData) => {
     setSaving(true);
@@ -153,13 +194,25 @@ export function ProvidersTab({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setFormState({ mode: "create" })}
-          className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
-        >
-          + Добавить провайдера
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onApplyBrandLogos && hasMissingBrandLogos && (
+            <button
+              type="button"
+              disabled={applyingLogos}
+              onClick={() => void handleApplyBrandLogos()}
+              className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+            >
+              {applyingLogos ? "Применение..." : "Авто-логотипы"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setFormState({ mode: "create" })}
+            className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+          >
+            + Добавить провайдера
+          </button>
+        </div>
       </div>
 
       {providers.length === 0 ? (
@@ -183,9 +236,25 @@ export function ProvidersTab({
               key={provider.id}
               pluginId={pluginId}
               provider={provider}
+              isActiveVoice={activeVoiceProviderId === provider.id}
               testing={testingId === provider.id}
               busy={busyId === provider.id}
               onTest={(p) => void handleTestCard(p)}
+              onSelectForVoice={
+                onSelectForVoice
+                  ? (p) => {
+                      setBusyId(p.id);
+                      void onSelectForVoice(p)
+                        .then(() => {
+                          toast.success(`Голосовой ввод BB переключён на «${p.displayName}».`);
+                        })
+                        .catch((err) => {
+                          toast.error(err instanceof Error ? err.message : String(err));
+                        })
+                        .finally(() => setBusyId(null));
+                    }
+                  : undefined
+              }
               onEditAppearance={(p) => setAppearanceProvider(p)}
               onEdit={(p) => setFormState({ mode: "edit", provider: p })}
               onToggle={(p, nextEnabled) => void handleToggle(p, nextEnabled)}
@@ -197,6 +266,7 @@ export function ProvidersTab({
 
       {formState && (
         <ProviderForm
+          pluginId={pluginId}
           mode={formState.mode}
           initial={formState.mode === "edit" ? formState.provider : undefined}
           proxies={proxies}
@@ -208,6 +278,7 @@ export function ProvidersTab({
               persistResult: false,
             })
           }
+          onFetchOpenRouterCatalog={(draft) => onFetchOpenRouterCatalog(draft)}
           onClose={() => setFormState(null)}
         />
       )}

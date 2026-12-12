@@ -10,6 +10,8 @@ import {
 } from "../shared/bridge-storage.ts";
 import {
   DEFAULT_ICON_NAME,
+  detectBrandLogo,
+  isGenericIconName,
   resolveEffectiveIconTint,
   type ColorPresetId,
   type ProviderIconName,
@@ -18,13 +20,17 @@ import {
   DEFAULT_API_MODE,
   DEFAULT_CLIENT_PROFILE,
   DEFAULT_REQUEST_TIMEOUT_SEC,
+  DEFAULT_VOICE_LANGUAGE,
   MAX_CACHED_MODELS,
   createDefaultVerificationState,
   createEmptyPluginSecrets,
   createEmptyPluginState,
+  normalizeOpenRouterRouting,
   persistedPluginStateSchema,
   type ApiMode,
   type ClientProfile,
+  type IconSource,
+  type OpenRouterRoutingInput,
   type PersistedPluginSecrets,
   type PersistedPluginState,
   type ProviderVerificationState,
@@ -32,6 +38,7 @@ import {
   type StoredProviderConfig,
   type StoredProxyConfig,
   type StoredProxyCredential,
+  type VoiceLanguage,
 } from "../shared/schemas.ts";
 import {
   buildAuthenticatedProxyUrl,
@@ -61,6 +68,13 @@ export interface CreateProviderParams {
   enabled?: boolean;
   apiMode?: ApiMode;
   clientProfile?: ClientProfile;
+  tokenBudget?: number | null;
+  contextWindow?: number | null;
+  voiceModel?: string | null;
+  voiceFallbackModels?: readonly string[];
+  voiceLanguage?: VoiceLanguage;
+  voicePrompt?: string | null;
+  openRouterRouting?: OpenRouterRoutingInput;
 }
 
 export interface UpdateProviderParams {
@@ -74,8 +88,16 @@ export interface UpdateProviderParams {
   enabled?: boolean;
   iconName?: ProviderIconName;
   iconColorId?: ColorPresetId | null;
+  iconSource?: IconSource;
   apiMode?: ApiMode;
   clientProfile?: ClientProfile;
+  tokenBudget?: number | null;
+  contextWindow?: number | null;
+  voiceModel?: string | null;
+  voiceFallbackModels?: readonly string[];
+  voiceLanguage?: VoiceLanguage;
+  voicePrompt?: string | null;
+  openRouterRouting?: OpenRouterRoutingInput;
 }
 
 export interface CreateProxyParams {
@@ -99,6 +121,25 @@ function normalizeOptionalModel(model: string | null | undefined): string | null
   if (typeof model !== "string") return null;
   const trimmed = model.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeOptionalPrompt(prompt: string | null | undefined): string | null {
+  if (typeof prompt !== "string") return null;
+  const trimmed = prompt.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, 1000) : null;
+}
+
+function normalizeVoiceFallbackModels(models: readonly string[] | undefined): string[] {
+  if (!Array.isArray(models)) return [];
+  const out: string[] = [];
+  for (const item of models) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || out.includes(trimmed)) continue;
+    out.push(trimmed);
+    if (out.length >= 10) break;
+  }
+  return out;
 }
 
 export class PluginStore {
@@ -138,6 +179,34 @@ export class PluginStore {
     }
 
     writeBridgeConfig(this.bridgeDataDir, this.state);
+    await this.migrateBrandAppearances();
+  }
+
+  private async migrateBrandAppearances(): Promise<void> {
+    let changed = false;
+    const now = new Date().toISOString();
+    this.state.providers = this.state.providers.map((provider) => {
+      const source = provider.iconSource ?? "auto";
+      if (source === "manual" || !isGenericIconName(provider.iconName)) {
+        return provider;
+      }
+      const brand = detectBrandLogo(provider);
+      if (!brand) {
+        return provider;
+      }
+      changed = true;
+      return {
+        ...provider,
+        iconName: brand.id,
+        iconColorId: provider.iconColorId ?? brand.colorId,
+        iconSource: "auto",
+        updatedAt: now,
+      };
+    });
+
+    if (changed) {
+      await this.persistState();
+    }
   }
 
   private async persistState(): Promise<void> {
@@ -201,6 +270,11 @@ export class PluginStore {
   async createProvider(params: CreateProviderParams): Promise<StoredProviderConfig> {
     const now = new Date().toISOString();
     const normalizedBaseUrl = normalizeBaseUrl(params.baseUrl);
+    const brand = detectBrandLogo({
+      id: params.id,
+      displayName: params.displayName,
+      baseUrl: normalizedBaseUrl,
+    });
     const provider: StoredProviderConfig = {
       id: params.id,
       displayName: params.displayName.trim(),
@@ -210,9 +284,17 @@ export class PluginStore {
       requestTimeoutSec: params.requestTimeoutSec ?? DEFAULT_REQUEST_TIMEOUT_SEC,
       apiMode: params.apiMode ?? DEFAULT_API_MODE,
       clientProfile: params.clientProfile ?? DEFAULT_CLIENT_PROFILE,
+      tokenBudget: params.tokenBudget ?? null,
+      contextWindow: params.contextWindow ?? null,
+      voiceModel: normalizeOptionalModel(params.voiceModel),
+      voiceFallbackModels: normalizeVoiceFallbackModels(params.voiceFallbackModels),
+      voiceLanguage: params.voiceLanguage ?? DEFAULT_VOICE_LANGUAGE,
+      voicePrompt: normalizeOptionalPrompt(params.voicePrompt),
+      openRouterRouting: normalizeOpenRouterRouting(params.openRouterRouting),
       enabled: params.enabled ?? true,
-      iconName: DEFAULT_ICON_NAME,
-      iconColorId: null,
+      iconName: brand?.id ?? DEFAULT_ICON_NAME,
+      iconColorId: brand?.colorId ?? null,
+      iconSource: "auto",
       verification: createDefaultVerificationState(),
       createdAt: now,
       updatedAt: now,
@@ -250,11 +332,41 @@ export class PluginStore {
     if (idx === -1) return null;
 
     const current = this.state.providers[idx]!;
+    const nextDisplayName =
+      patch.displayName !== undefined ? patch.displayName.trim() : current.displayName;
+    const nextBaseUrl =
+      patch.baseUrl !== undefined ? normalizeBaseUrl(patch.baseUrl) : current.baseUrl;
+    const currentSource: IconSource = current.iconSource ?? "auto";
+    const autoDetectedBrand =
+      patch.iconName === undefined &&
+      currentSource === "auto" &&
+      isGenericIconName(current.iconName) &&
+      (patch.baseUrl !== undefined || patch.displayName !== undefined)
+        ? detectBrandLogo({
+            id: current.id,
+            displayName: nextDisplayName,
+            baseUrl: nextBaseUrl,
+          })
+        : null;
+    const nextIconName =
+      patch.iconName !== undefined
+        ? patch.iconName
+        : autoDetectedBrand?.id ?? current.iconName;
+    const nextIconColorId =
+      patch.iconColorId !== undefined
+        ? patch.iconColorId
+        : current.iconColorId ?? autoDetectedBrand?.colorId ?? null;
+    const nextIconSource: IconSource =
+      patch.iconSource !== undefined
+        ? patch.iconSource
+        : patch.iconName !== undefined
+          ? "manual"
+          : currentSource;
+
     const updated: StoredProviderConfig = {
       ...current,
-      displayName:
-        patch.displayName !== undefined ? patch.displayName.trim() : current.displayName,
-      baseUrl: patch.baseUrl !== undefined ? normalizeBaseUrl(patch.baseUrl) : current.baseUrl,
+      displayName: nextDisplayName,
+      baseUrl: nextBaseUrl,
       proxyId: patch.proxyId !== undefined ? patch.proxyId : current.proxyId,
       defaultModel:
         patch.defaultModel !== undefined
@@ -268,9 +380,34 @@ export class PluginStore {
       apiMode: patch.apiMode !== undefined ? patch.apiMode : current.apiMode,
       clientProfile:
         patch.clientProfile !== undefined ? patch.clientProfile : current.clientProfile,
-      iconName: patch.iconName !== undefined ? patch.iconName : current.iconName,
-      iconColorId:
-        patch.iconColorId !== undefined ? patch.iconColorId : current.iconColorId,
+      iconName: nextIconName,
+      iconColorId: nextIconColorId,
+      iconSource: nextIconSource,
+      tokenBudget:
+        patch.tokenBudget !== undefined ? patch.tokenBudget : current.tokenBudget,
+      contextWindow:
+        patch.contextWindow !== undefined ? patch.contextWindow : current.contextWindow,
+      voiceModel:
+        patch.voiceModel !== undefined
+          ? normalizeOptionalModel(patch.voiceModel)
+          : current.voiceModel,
+      voiceFallbackModels:
+        patch.voiceFallbackModels !== undefined
+          ? normalizeVoiceFallbackModels(patch.voiceFallbackModels)
+          : current.voiceFallbackModels,
+      voiceLanguage:
+        patch.voiceLanguage !== undefined ? patch.voiceLanguage : current.voiceLanguage,
+      voicePrompt:
+        patch.voicePrompt !== undefined
+          ? normalizeOptionalPrompt(patch.voicePrompt)
+          : current.voicePrompt,
+      openRouterRouting:
+        patch.openRouterRouting !== undefined
+          ? normalizeOpenRouterRouting({
+              ...current.openRouterRouting,
+              ...patch.openRouterRouting,
+            })
+          : current.openRouterRouting,
       updatedAt: new Date().toISOString(),
     };
 
@@ -351,7 +488,34 @@ export class PluginStore {
     iconName: ProviderIconName,
     iconColorId: ColorPresetId,
   ): Promise<StoredProviderConfig | null> {
-    return this.updateProvider(id, { iconName, iconColorId });
+    return this.updateProvider(id, { iconName, iconColorId, iconSource: "manual" });
+  }
+
+  async applyBrandLogos(): Promise<StoredProviderConfig[]> {
+    const updated: StoredProviderConfig[] = [];
+    const now = new Date().toISOString();
+    this.state.providers = this.state.providers.map((provider) => {
+      const brand = detectBrandLogo(provider);
+      if (!brand) return provider;
+      const nextColorId = provider.iconColorId ?? brand.colorId;
+      if (provider.iconName === brand.id && provider.iconColorId === nextColorId) {
+        return provider;
+      }
+      const next: StoredProviderConfig = {
+        ...provider,
+        iconName: brand.id,
+        iconColorId: nextColorId,
+        iconSource: "auto",
+        updatedAt: now,
+      };
+      updated.push(next);
+      return next;
+    });
+
+    if (updated.length > 0) {
+      await this.persistState();
+    }
+    return updated;
   }
 
   async createProxy(params: CreateProxyParams): Promise<StoredProxyConfig> {
@@ -530,6 +694,13 @@ export class PluginStore {
       iconTint: resolveEffectiveIconTint(provider),
       apiMode: provider.apiMode,
       clientProfile: provider.clientProfile,
+      tokenBudget: provider.tokenBudget,
+      contextWindow: provider.contextWindow,
+      voiceModel: provider.voiceModel,
+      voiceFallbackModels: [...(provider.voiceFallbackModels ?? [])],
+      voiceLanguage: provider.voiceLanguage ?? DEFAULT_VOICE_LANGUAGE,
+      voicePrompt: provider.voicePrompt ?? null,
+      openRouterRouting: normalizeOpenRouterRouting(provider.openRouterRouting),
       apiKeySet: apiKey !== null,
       apiKeyHint: maskApiKey(apiKey),
       verification: provider.verification,

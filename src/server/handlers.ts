@@ -5,8 +5,23 @@ import {
   type BbPluginApi,
   type PluginRpcHandlers,
 } from "@get-bb/plugin-sdk";
-import { OpenAiHttpError, type OpenAiClient } from "../shared/openai-client.ts";
-import { COLOR_PALETTE, ICON_NAMES, pickAutoColorId } from "../shared/palette.ts";
+import {
+  isFfmpegAvailable,
+  OpenAiHttpError,
+  type OpenAiClient,
+} from "../shared/openai-client.ts";
+import { antigravityHostContract, antigravityUsageOutput } from "../shared/antigravity-usage-contract.ts";
+import { readLimitSnapshots } from "../shared/rate-limits.ts";
+import { readSpeedSamples } from "../shared/speed-stats.ts";
+import { budgetWindow } from "../shared/usage-windows.ts";
+import { readContextUsage } from "../shared/context-usage.ts";
+import {
+  fetchOpenRouterCatalog,
+  isOpenRouterBaseUrl,
+  type OpenRouterCatalog,
+  type OpenRouterCatalogParams,
+} from "../shared/openrouter-catalog.ts";
+import { COLOR_PALETTE, ICON_NAMES, isBrandIconName, pickAutoColorId } from "../shared/palette.ts";
 import { testProxy, type TestProxyInput, type TestProxyOutput } from "../shared/proxy-transport.ts";
 import {
   DEFAULT_CLIENT_PROFILE,
@@ -19,22 +34,55 @@ import {
   slugifyDisplayName,
 } from "../shared/secret-utils.ts";
 import type { ProviderRegistryManager } from "./provider-registry.ts";
-import type { rpcContract } from "./rpc-contract.ts";
+import type { rpcContract, VoiceStateView } from "./rpc-contract.ts";
 import type { PluginStore } from "./store.ts";
+import type { VoiceServiceManager } from "./voice-service.ts";
+
+function buildSyntheticProbeWavFile(): File {
+  const sampleRate = 16000;
+  const durationSec = 0.6;
+  const numSamples = Math.floor(sampleRate * durationSec);
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataSize, 40);
+  return new File([buf], "probe.wav", { type: "audio/wav" });
+}
+
+function decodeAudioBase64(raw: string): Buffer {
+  const commaIdx = raw.indexOf(",");
+  const payload = raw.startsWith("data:") && commaIdx !== -1 ? raw.slice(commaIdx + 1) : raw;
+  return Buffer.from(payload.trim(), "base64");
+}
 
 export interface CreateRpcHandlersDeps {
   bb: BbPluginApi;
   store: PluginStore;
   registry: ProviderRegistryManager;
+  voiceRegistry?: VoiceServiceManager;
+  antigravityUsageCli?: (hostId: string) => Promise<string | undefined>;
   openAiClient: OpenAiClient;
   testProxyFn?: (input: TestProxyInput) => Promise<TestProxyOutput>;
+  fetchOpenRouterCatalogFn?: (params: OpenRouterCatalogParams) => Promise<OpenRouterCatalog>;
 }
 
 export function createRpcHandlers(
   deps: CreateRpcHandlersDeps,
 ): PluginRpcHandlers<typeof rpcContract> {
-  const { bb, store, registry, openAiClient } = deps;
+  const { bb, store, registry, voiceRegistry, openAiClient } = deps;
   const runTestProxy = deps.testProxyFn ?? testProxy;
+  const runFetchOpenRouterCatalog = deps.fetchOpenRouterCatalogFn ?? fetchOpenRouterCatalog;
 
   const notifyChange = (reason: string, tags: string[], meta?: Record<string, string>) => {
     try {
@@ -120,10 +168,18 @@ export function createRpcHandlers(
         enabled: input.enabled,
         apiMode: input.apiMode,
         clientProfile: input.clientProfile,
+        tokenBudget: input.tokenBudget,
+        contextWindow: input.contextWindow,
+        voiceModel: input.voiceModel,
+        voiceFallbackModels: input.voiceFallbackModels,
+        voiceLanguage: input.voiceLanguage,
+        voicePrompt: input.voicePrompt,
+        openRouterRouting: input.openRouterRouting,
       });
 
       try {
         registry.syncProvider(created, { throwOnError: true });
+        voiceRegistry?.syncProvider(created);
       } catch (err) {
         await store.rollbackProvider(created.id);
         throw new experimental_PluginRpcRefusal({
@@ -168,6 +224,13 @@ export function createRpcHandlers(
         enabled: input.enabled,
         apiMode: input.apiMode,
         clientProfile: input.clientProfile,
+        tokenBudget: input.tokenBudget,
+        contextWindow: input.contextWindow,
+        voiceModel: input.voiceModel,
+        voiceFallbackModels: input.voiceFallbackModels,
+        voiceLanguage: input.voiceLanguage,
+        voicePrompt: input.voicePrompt,
+        openRouterRouting: input.openRouterRouting,
         iconName: input.iconName,
         iconColorId: input.iconColorId,
       });
@@ -180,7 +243,8 @@ export function createRpcHandlers(
       }
 
       registry.syncProvider(updated, { throwOnError: false });
-      notifyChange("provider:updated", ["state", "providers", "proxies"], {
+      voiceRegistry?.syncProvider(updated);
+      notifyChange("provider:updated", ["state", "providers", "proxies", "voice"], {
         providerId: updated.id,
       });
       return {
@@ -198,6 +262,7 @@ export function createRpcHandlers(
       }
 
       registry.syncProvider(updated, { throwOnError: false });
+      voiceRegistry?.syncProvider(updated);
       notifyChange("provider:toggled", ["state", "providers"], { providerId: updated.id });
       return {
         provider: store.toProviderView(updated, registry.getRegistrationError(updated.id)),
@@ -213,6 +278,7 @@ export function createRpcHandlers(
         });
       }
 
+      voiceRegistry?.disposeProvider(input.id);
       registry.disposeProvider(input.id);
       await store.deleteProvider(input.id);
       notifyChange("provider:deleted", ["state", "providers", "proxies"], {
@@ -304,6 +370,7 @@ export function createRpcHandlers(
 
           if (updated) {
             registry.syncProvider(updated, { throwOnError: false });
+            voiceRegistry?.syncProvider(updated);
             notifyChange("provider:tested", ["state", "providers"], {
               providerId: updated.id,
             });
@@ -373,7 +440,11 @@ export function createRpcHandlers(
         });
       }
 
-      if (existing.verification.status !== "verified" && existing.iconColorId === null) {
+      if (
+        existing.verification.status !== "verified" &&
+        existing.iconColorId === null &&
+        !isBrandIconName(input.iconName)
+      ) {
         throw new experimental_PluginRpcRefusal({
           code: "invalid",
           message: "Test the provider connection first before assigning a custom color icon.",
@@ -398,6 +469,20 @@ export function createRpcHandlers(
       });
       return {
         provider: store.toProviderView(updated, registry.getRegistrationError(updated.id)),
+      };
+    },
+
+    async apply_brand_logos() {
+      const updated = await store.applyBrandLogos();
+      for (const provider of updated) {
+        registry.syncProvider(provider, { throwOnError: false });
+      }
+      if (updated.length > 0) {
+        notifyChange("provider:brand-logos", ["state", "providers"]);
+      }
+      return {
+        updatedIds: updated.map((p) => p.id),
+        providers: toProviderViews(),
       };
     },
 
@@ -444,6 +529,7 @@ export function createRpcHandlers(
         const provider = store.getProvider(providerId);
         if (provider && provider.enabled) {
           registry.syncProvider(provider, { throwOnError: false });
+          voiceRegistry?.syncProvider(provider);
         }
       }
 
@@ -487,6 +573,7 @@ export function createRpcHandlers(
         const provider = store.getProvider(providerId);
         if (provider && provider.enabled) {
           registry.syncProvider(provider, { throwOnError: false });
+          voiceRegistry?.syncProvider(provider);
         }
       }
 
@@ -578,5 +665,445 @@ export function createRpcHandlers(
         proxy: updatedView,
       };
     },
+    async context_usage(input) {
+      const own = readContextUsage(store.bridgeDataDir)[input.threadId];
+      if (own && own.size > 0) return own;
+
+      // Older bridge sessions never recorded a window; the last measured
+      // request still carries the context fill.
+      const samples = readSpeedSamples(store.bridgeDataDir, 400)
+        .filter((sample) => sample.threadId === input.threadId && sample.contextTokens !== null)
+        .sort((a, b) => a.endedAt - b.endedAt);
+      const lastSample = samples.length > 0 ? samples[samples.length - 1] : null;
+      if (lastSample && lastSample.contextTokens !== null) {
+        const size =
+          store.getProvider(lastSample.providerId)?.contextWindow ??
+          lastSample.contextTokens;
+        if (size > 0) {
+          return {
+            used: lastSample.contextTokens,
+            size,
+            providerId: lastSample.providerId,
+            at: lastSample.endedAt,
+          };
+        }
+      }
+
+      // Last resort for sessions the bridge never measured: bb persists the
+      // thread's token usage events, and their last total is the context fill.
+      try {
+        const rows = await bb.sdk.threads.events.list({
+          threadId: input.threadId,
+          types: ["thread/tokenUsage/updated"],
+          order: "desc",
+          limit: "1",
+        });
+        const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+        const record = row as unknown as Record<string, unknown> | null;
+        const tokenUsage = (record?.tokenUsage ?? (record?.data as Record<string, unknown> | undefined)?.tokenUsage) as
+          | { last?: { totalTokens?: number }; total?: { totalTokens?: number } }
+          | undefined;
+        // `last` is the newest request's prompt plus output: the context fill.
+        // `total` accumulates across the thread, so it is only a fallback.
+        const used = tokenUsage?.last?.totalTokens ?? tokenUsage?.total?.totalTokens;
+        if (typeof used === "number" && Number.isFinite(used) && used > 0) {
+          const thread = await bb.sdk.threads.get({ threadId: input.threadId });
+          const size = store.getProvider(thread.providerId)?.contextWindow ?? null;
+          if (size && size > 0) {
+            return { used, size, providerId: thread.providerId, at: Date.now() };
+          }
+        }
+      } catch {
+        // Fall through to bb's own context record.
+      }
+
+      try {
+        const context = await bb.sdk.threads.context({ threadId: input.threadId });
+        const used = context.usage?.usedTokens ?? null;
+        if (used === null) return null;
+        let size = context.usage?.modelContextWindow ?? null;
+        if (!size || size <= 0) {
+          const thread = await bb.sdk.threads.get({ threadId: input.threadId });
+          const providerId = thread.providerId;
+          size = store.getProvider(providerId)?.contextWindow ?? null;
+          if (!size || size <= 0) return null;
+          return { used, size, providerId, at: Date.now() };
+        }
+        return { used, size, providerId: "", at: Date.now() };
+      } catch {
+        return null;
+      }
+    },
+
+    async antigravity_usage({ threadId }) {
+      const providerId = "acp-antigravity";
+      try {
+        const thread = await bb.sdk.threads.get({ threadId });
+        if (thread.providerId !== providerId || !thread.environmentId) return null;
+        const { hostId } = await bb.sdk.environments.get({ environmentId: thread.environmentId });
+        const host = bb.hosts.experimental_client({ contract: antigravityHostContract });
+        const cliPath = await deps.antigravityUsageCli?.(hostId);
+        const routed = await host.call("routedUsage", { threadId, ...(cliPath ? { cliPath } : {}) }, { hostId });
+        if (routed !== null) return routed;
+        // Only use the built-in ACP reader when the host has no pool route.
+        const usage = await bb.sdk.system.usageLimits({ hostId, providerId });
+        return antigravityUsageOutput.safeParse(usage[providerId]).data ?? null;
+      } catch {
+        return { status: "error", message: "Не удалось получить квоты на машине сессии Antigravity." };
+      }
+    },
+
+    async speed_stats(input) {
+      const samples = readSpeedSamples(store.bridgeDataDir, input.limit ?? 200)
+        .filter((sample) => sample.threadId === input.threadId)
+        .sort((a, b) => a.endedAt - b.endedAt);
+      return { samples, updatedAt: Date.now() };
+    },
+
+    async speed_overview() {
+      const samples = readSpeedSamples(store.bridgeDataDir, 4000);
+      const limits = readLimitSnapshots(store.bridgeDataDir);
+      const providers = store.getProviders().map((provider) => {
+        const mine = samples
+          .filter((sample) => sample.providerId === provider.id)
+          .sort((a, b) => a.endedAt - b.endedAt);
+        const tpsValues = mine
+          .map((sample) => sample.tps)
+          .filter((value): value is number => typeof value === "number" && value > 0);
+        const last = mine.length > 0 ? mine[mine.length - 1] : null;
+        const average =
+          tpsValues.length > 0
+            ? tpsValues.reduce((sum, value) => sum + value, 0) / tpsValues.length
+            : null;
+        return {
+          providerId: provider.id,
+          displayName: provider.displayName,
+          sampleCount: mine.length,
+          lastTps: last?.tps ?? null,
+          avgTps: average === null ? null : Math.round(average * 10) / 10,
+          totalOutputTokens: mine.reduce((sum, sample) => sum + sample.outputTokens, 0),
+          lastAt: last?.endedAt ?? null,
+          windows: [
+            ...(limits[provider.id]?.windows ?? []),
+            ...(() => {
+              const budget = budgetWindow(provider.id, provider.tokenBudget, samples);
+              return budget ? [budget] : [];
+            })(),
+          ],
+        };
+      });
+      return { providers, updatedAt: Date.now() };
+    },
+
+    async get_voice_state() {
+      const ffmpegAvailable = await isFfmpegAvailable();
+      try {
+        const ai = await bb.sdk.system.aiServices();
+        return {
+          selection: ai.selections.voice,
+          services: ai.services
+            .filter((svc) => svc.tasks.includes("voice"))
+            .map((svc) => ({
+              id: svc.id,
+              displayName: svc.displayName,
+              pluginId: svc.pluginId,
+              automaticRank: svc.automaticRank,
+              ready: svc.status.ready,
+              statusMessage: svc.status.ready ? null : svc.status.message,
+            })),
+          ffmpegAvailable,
+          bbAvailable: true,
+        };
+      } catch {
+        const fallbackServices = store
+          .getProviders()
+          .filter((p) => p.enabled && p.voiceModel)
+          .map((p, index) => ({
+            id: p.id,
+            displayName: `${p.displayName} (${p.voiceModel})`.slice(0, 64),
+            pluginId: bb.pluginId,
+            automaticRank: index,
+            ready: p.verification.status !== "error",
+            statusMessage: p.verification.error,
+          }));
+        return {
+          selection: { mode: "automatic" as const },
+          services: fallbackServices,
+          ffmpegAvailable,
+          bbAvailable: false,
+        };
+      }
+    },
+
+    async configure_voice(input) {
+      let updatedProvider = input.providerId ? store.getProvider(input.providerId) ?? null : null;
+
+      if (input.providerId) {
+        if (!updatedProvider) {
+          throw new experimental_PluginRpcRefusal({
+            code: "not_found",
+            message: `Provider "${input.providerId}" not found.`,
+          });
+        }
+
+        const hasPatch =
+          input.voiceModel !== undefined ||
+          input.voiceFallbackModels !== undefined ||
+          input.voiceLanguage !== undefined ||
+          input.voicePrompt !== undefined ||
+          input.enableProvider !== undefined;
+
+        if (hasPatch) {
+          updatedProvider = await store.updateProvider(updatedProvider.id, {
+            voiceModel: input.voiceModel,
+            voiceFallbackModels: input.voiceFallbackModels,
+            voiceLanguage: input.voiceLanguage,
+            voicePrompt: input.voicePrompt,
+            enabled: input.enableProvider ? true : undefined,
+          });
+          if (!updatedProvider) {
+            throw new experimental_PluginRpcRefusal({
+              code: "not_found",
+              message: `Provider "${input.providerId}" not found.`,
+            });
+          }
+          registry.syncProvider(updatedProvider, { throwOnError: false });
+          voiceRegistry?.syncProvider(updatedProvider);
+        }
+
+        if (input.mode === "service") {
+          if (!updatedProvider.enabled) {
+            throw new experimental_PluginRpcRefusal({
+              code: "invalid",
+              message: `Provider "${updatedProvider.displayName}" is disabled.`,
+            });
+          }
+          if (!updatedProvider.voiceModel) {
+            throw new experimental_PluginRpcRefusal({
+              code: "invalid",
+              message: `Select a voice STT model for "${updatedProvider.displayName}" first.`,
+            });
+          }
+        }
+      }
+
+      const selection =
+        input.mode === "automatic"
+          ? ({ mode: "automatic" } as const)
+          : input.mode === "off"
+            ? ({ mode: "off" } as const)
+            : ({
+                mode: "service",
+                pluginId: input.pluginId ?? bb.pluginId,
+                serviceId: input.serviceId ?? input.providerId ?? "",
+              } as const);
+
+      if (selection.mode === "service" && !selection.serviceId) {
+        throw new experimental_PluginRpcRefusal({
+          code: "invalid",
+          message: "serviceId or providerId is required when mode is \"service\".",
+        });
+      }
+
+      let systemSelection = selection;
+      let bbServices: VoiceStateView["services"] = [];
+      let bbAvailable = false;
+      try {
+        const res = await bb.sdk.system.setAiServiceSelection({
+          task: "voice",
+          selection,
+        });
+        systemSelection = res.selections.voice;
+        bbServices = res.services
+          .filter((svc) => svc.tasks.includes("voice"))
+          .map((svc) => ({
+            id: svc.id,
+            displayName: svc.displayName,
+            pluginId: svc.pluginId,
+            automaticRank: svc.automaticRank,
+            ready: svc.status.ready,
+            statusMessage: svc.status.ready ? null : svc.status.message,
+          }));
+        bbAvailable = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/bb\.sdk is not available/i.test(msg)) {
+          throw new experimental_PluginRpcRefusal({
+            code: "invalid",
+            message: msg,
+          });
+        }
+        bbServices = store
+          .getProviders()
+          .filter((p) => p.enabled && p.voiceModel)
+          .map((p, index) => ({
+            id: p.id,
+            displayName: `${p.displayName} (${p.voiceModel})`.slice(0, 64),
+            pluginId: bb.pluginId,
+            automaticRank: index,
+            ready: p.verification.status !== "error",
+            statusMessage: p.verification.error,
+          }));
+      }
+
+      notifyChange("voice:configured", ["state", "providers", "voice"], {
+        ...(updatedProvider ? { providerId: updatedProvider.id } : {}),
+      });
+
+      return {
+        voiceState: {
+          selection: systemSelection,
+          services: bbServices,
+          ffmpegAvailable: await isFfmpegAvailable(),
+          bbAvailable,
+        },
+        provider: updatedProvider
+          ? store.toProviderView(updatedProvider, registry.getRegistrationError(updatedProvider.id))
+          : null,
+      };
+    },
+
+    async test_voice(input) {
+      const provider = store.getProvider(input.providerId);
+      if (!provider) {
+        throw new experimental_PluginRpcRefusal({
+          code: "not_found",
+          message: `Provider "${input.providerId}" not found.`,
+        });
+      }
+
+      const model = input.model?.trim() || provider.voiceModel;
+      if (!model) {
+        throw new experimental_PluginRpcRefusal({
+          code: "invalid",
+          message: `Select a voice STT model for "${provider.displayName}" before testing.`,
+        });
+      }
+
+      const transcribeAudio = openAiClient.transcribeAudio?.bind(openAiClient);
+      if (!transcribeAudio) {
+        throw new experimental_PluginRpcRefusal({
+          code: "invalid",
+          message: "Voice transcription client is unavailable.",
+        });
+      }
+
+      const audio = input.audioBase64
+        ? new File(
+            [Uint8Array.from(decodeAudioBase64(input.audioBase64))],
+            input.fileName || "sample.webm",
+            {
+              type: input.mimeType || "audio/webm",
+            },
+          )
+        : buildSyntheticProbeWavFile();
+
+      const startedAt = Date.now();
+      try {
+        const transcript = await transcribeAudio({
+          baseUrl: provider.baseUrl,
+          apiKey: store.getProviderApiKey(provider.id),
+          proxyUrl: store.resolveProxyUrlForRequest(provider.proxyId),
+          model,
+          audio,
+          hint: input.hint ?? null,
+          language: input.language ?? provider.voiceLanguage,
+          customPrompt:
+            input.customPrompt !== undefined ? input.customPrompt : provider.voicePrompt,
+          clientProfile: provider.clientProfile,
+          timeoutMs: Math.min(provider.requestTimeoutSec * 1000, 60_000),
+        });
+        return {
+          ok: true,
+          latencyMs: Date.now() - startedAt,
+          model,
+          transcript,
+          error: null,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - startedAt,
+          model,
+          transcript: null,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+
+    async fetch_openrouter_catalog(input) {
+      const existing = input.id ? store.getProvider(input.id) : undefined;
+      if (input.id && !existing) {
+        throw new experimental_PluginRpcRefusal({
+          code: "not_found",
+          message: `Provider "${input.id}" not found.`,
+        });
+      }
+
+      const effectiveBaseUrl = input.baseUrl ?? existing?.baseUrl;
+      if (!effectiveBaseUrl) {
+        throw new experimental_PluginRpcRefusal({
+          code: "invalid",
+          message: "Base URL is required to fetch OpenRouter providers.",
+        });
+      }
+
+      if (!isOpenRouterBaseUrl(effectiveBaseUrl)) {
+        return {
+          ok: false,
+          providers: [],
+          modelEndpoints: null,
+          modelError: null,
+          error: "OpenRouter provider catalog is only available for openrouter.ai endpoints.",
+        };
+      }
+
+      let effectiveApiKey: string | null;
+      if (input.clearApiKey) {
+        effectiveApiKey = null;
+      } else if (input.apiKey !== undefined && input.apiKey.trim().length > 0) {
+        effectiveApiKey = input.apiKey.trim();
+      } else {
+        effectiveApiKey = existing ? store.getProviderApiKey(existing.id) : null;
+      }
+
+      const effectiveProxyId =
+        input.proxyId !== undefined ? input.proxyId : existing?.proxyId ?? null;
+      if (effectiveProxyId && !store.getProxy(effectiveProxyId)) {
+        throw new experimental_PluginRpcRefusal({
+          code: "invalid",
+          message: `Selected proxy "${effectiveProxyId}" does not exist.`,
+        });
+      }
+      const proxyUrl = store.resolveProxyUrlForRequest(effectiveProxyId);
+      const timeoutSec =
+        input.requestTimeoutSec ?? existing?.requestTimeoutSec ?? DEFAULT_REQUEST_TIMEOUT_SEC;
+
+      try {
+        const catalog = await runFetchOpenRouterCatalog({
+          baseUrl: effectiveBaseUrl,
+          apiKey: effectiveApiKey,
+          proxyUrl,
+          timeoutMs: Math.min(timeoutSec * 1000, 30_000),
+          model: input.model,
+        });
+        return {
+          ok: true,
+          providers: catalog.providers,
+          modelEndpoints: catalog.modelEndpoints,
+          modelError: catalog.modelError,
+          error: null,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          providers: [],
+          modelEndpoints: null,
+          modelError: null,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+
   };
 }

@@ -86,8 +86,10 @@ describe("bridge-storage and PluginStore security invariants", () => {
       const dirMode = fs.statSync(bridgeDir).mode & 0o777;
       const secretsPath = path.join(bridgeDir, SECRETS_FILE_NAME);
       const secretsMode = fs.statSync(secretsPath).mode & 0o777;
-      assert.equal(dirMode, 0o700);
-      assert.equal(secretsMode, 0o600);
+      if (process.platform !== "win32") {
+        assert.equal(dirMode, 0o700);
+        assert.equal(secretsMode, 0o600);
+      }
 
       // Re-write atomically and confirm no .tmp files remain
       writeBridgeSecrets(bridgeDir, {
@@ -150,9 +152,11 @@ describe("bridge-storage and PluginStore security invariants", () => {
       assert.equal(configText.includes("superSecretProxyPass"), false);
       assert.equal(configText.includes("proxyUser"), false);
 
-      // Verify secrets.json has 0600 mode and holds the credentials
+      // Verify secrets.json has 0600 mode (on POSIX) and holds the credentials
       const secretsPath = path.join(store.bridgeDataDir, SECRETS_FILE_NAME);
-      assert.equal(fs.statSync(secretsPath).mode & 0o777, 0o600);
+      if (process.platform !== "win32") {
+        assert.equal(fs.statSync(secretsPath).mode & 0o777, 0o600);
+      }
       const secrets = readBridgeSecrets(store.bridgeDataDir);
       assert.equal(secrets.providerKeys.deepseek, "sk-live-very-secret-key-4321");
       assert.deepEqual(secrets.proxyCredentials[proxy.id], {

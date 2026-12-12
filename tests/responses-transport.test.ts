@@ -9,6 +9,8 @@ import { describe, it } from "node:test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { createCustomProvidersBridge } from "../src/bridge/bridge.ts";
 import { PluginStore } from "../src/server/store.ts";
+import { readBridgeConfig } from "../src/shared/bridge-storage.ts";
+import { apiModeInputSchema } from "../src/shared/schemas.ts";
 import {
   buildClientProfileHeaders,
   createFetchOpenAiClient,
@@ -436,6 +438,49 @@ describe("Responses API transport", () => {
       assert.equal(requests[0]!.body.tool_choice, "auto");
     } finally {
       await closeHttp(server.server);
+    }
+  });
+
+  it("normalizes missing or null stored apiMode and clientProfile when reading legacy bridge config", () => {
+    const tmp = makeTempDir();
+    try {
+      const legacyConfig = {
+        version: 1,
+        providers: [
+          {
+            id: "legacy-provider",
+            displayName: "Legacy",
+            baseUrl: "https://api.example.com/v1",
+            proxyId: null,
+            defaultModel: "gpt-4o",
+            requestTimeoutSec: 120,
+            enabled: true,
+            iconName: "cpu",
+            iconColorId: null,
+            apiMode: null,
+            clientProfile: null,
+            verification: {
+              status: "unverified",
+              testedAt: null,
+              latencyMs: null,
+              modelCount: null,
+              error: null,
+              cachedModels: [],
+            },
+            createdAt: "2026-12-06T00:00:00.000Z",
+            updatedAt: "2026-12-06T00:00:00.000Z",
+          },
+        ],
+        proxies: [],
+      };
+      fs.writeFileSync(path.join(tmp, "config.json"), JSON.stringify(legacyConfig, null, 2), "utf8");
+      const parsed = readBridgeConfig(tmp);
+      assert.ok(parsed);
+      assert.equal(parsed.providers[0]!.apiMode, "chat");
+      assert.equal(parsed.providers[0]!.clientProfile, "generic");
+      assert.equal(apiModeInputSchema.safeParse(null).success, false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

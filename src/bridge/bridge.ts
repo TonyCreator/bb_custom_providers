@@ -44,6 +44,21 @@ import {
   type OpenAiContentPart,
   type OpenAiModelInfo,
 } from "../shared/openai-client.ts";
+import {
+  pickRateLimitHeaders,
+  windowsFromHeaders,
+  writeLimitSnapshot,
+  readLimitSnapshots,
+} from "../shared/rate-limits.ts";
+import {
+  appendSpeedSample,
+  computeTps,
+  estimateTokens,
+  readSpeedSamples,
+} from "../shared/speed-stats.ts";
+import { budgetWindow } from "../shared/usage-windows.ts";
+import { writeContextUsage } from "../shared/context-usage.ts";
+import { isOpenRouterBaseUrl } from "../shared/openrouter-catalog.ts";
 import { readRuntimeProvider } from "./runtime-config.ts";
 import { SessionStore, type BridgeSessionRecord } from "./session-store.ts";
 import {
@@ -54,6 +69,8 @@ import {
 } from "./tools.ts";
 
 const MAX_TOOL_ITERATIONS = 64;
+/** Context windows already read from /models, keyed by provider and model. */
+const contextWindowCache = new Map<string, number | null>();
 const SUPPORTED_REASONING_EFFORTS = reasoningEffortsForLevels(["low", "medium", "high"]);
 
 export interface CreateCustomProvidersBridgeOptions {
@@ -405,6 +422,85 @@ export function createCustomProvidersBridge(
     return undefined;
   };
 
+  const resolveContextWindow = async (
+    runtime: { provider: { id: string; baseUrl: string; clientProfile: unknown } ; apiKey: string | null; proxyUrl: string | null; requestTimeoutMs: number },
+    model: string,
+    signal: AbortSignal,
+    threadId: string,
+  ): Promise<number | null> => {
+    const key = `${runtime.provider.id}:${model}`;
+    if (contextWindowCache.has(key)) return contextWindowCache.get(key) ?? null;
+    try {
+      const models = await openAiClient.listModels({
+        baseUrl: runtime.provider.baseUrl,
+        apiKey: runtime.apiKey,
+        proxyUrl: runtime.proxyUrl,
+        timeoutMs: runtime.requestTimeoutMs,
+        signal,
+        clientProfile: runtime.provider.clientProfile as never,
+        sessionId: threadId,
+      });
+      const match = models.find((entry) => entry.id === model) ?? models.find((entry) => entry.contextWindow);
+      const size = match?.contextWindow ?? null;
+      contextWindowCache.set(key, size);
+      return size;
+    } catch {
+      return null;
+    }
+  };
+
+  const recordSpeedSample = (input: {
+    providerId: string;
+    providerName: string;
+    threadId: string;
+    providerTurnId: string;
+    messageItemId: string | null;
+    model: string | null;
+    apiMode: string;
+    requestStartedAt: number;
+    firstTokenAt: number | null;
+    endedAt: number;
+    outputTokens: number;
+    reasoningTokens: number;
+    estimated: boolean;
+    chars: number;
+    text: string;
+    contextTokens: number | null;
+  }): void => {
+    // Gateways that answer with one JSON body emit no deltas: fall back to the
+    // whole request window so throughput is still measured.
+    const chars = input.chars > 0 ? input.chars : input.text.length;
+    const outputTokens =
+      input.outputTokens > 0 ? input.outputTokens : estimateTokens(input.text);
+    if (outputTokens <= 0 && chars === 0) return;
+    const { tps, windowBasis } = computeTps(
+      outputTokens,
+      input.firstTokenAt,
+      input.requestStartedAt,
+      input.endedAt,
+    );
+    appendSpeedSample(options.getBridgeDataDir(), {
+      providerId: input.providerId,
+      providerName: input.providerName,
+      threadId: input.threadId,
+      providerTurnId: input.providerTurnId,
+      messageItemId: input.messageItemId,
+      model: input.model,
+      apiMode: input.apiMode,
+      startedAt: input.requestStartedAt,
+      firstTokenAt: input.firstTokenAt,
+      endedAt: input.endedAt,
+      outputTokens,
+      reasoningTokens: input.reasoningTokens,
+      estimated: input.estimated || input.outputTokens <= 0,
+      chars,
+      tps,
+      ttftMs: input.firstTokenAt === null ? null : input.firstTokenAt - input.requestStartedAt,
+      windowBasis,
+      contextTokens: input.contextTokens,
+    });
+  };
+
   const executeTurnLoop = async (
     session: BridgeSessionRecord,
     activeTurn: ActiveTurn,
@@ -475,6 +571,14 @@ export function createCustomProvidersBridge(
           );
         }
 
+        if (cachedModelContextWindow === null) {
+          // The endpoint's own window wins; the manual field is the fallback
+          // for endpoints that report nothing.
+          cachedModelContextWindow =
+            (await resolveContextWindow(runtime, model, controller.signal, threadId)) ??
+            runtime.provider.contextWindow;
+        }
+
         const systemParts: string[] = [];
         if (session.instructions && session.instructions.trim()) {
           systemParts.push(session.instructions.trim());
@@ -500,6 +604,11 @@ export function createCustomProvidersBridge(
         let reasoningText = "";
         let messageItemId: string | null = null;
         let messageText = "";
+
+        const requestStartedAt = Date.now();
+        let firstTokenAt: number | null = null;
+        let visibleChars = 0;
+        let lastRateLimitHeaders: Record<string, string> | null = null;
 
         const closeReasoningIfOpen = () => {
           if (!reasoningItemId) return;
@@ -563,8 +672,15 @@ export function createCustomProvidersBridge(
           messages: requestMessages,
           tools: openAiTools,
           reasoningEffort: session.reasoningLevel,
+          providerRouting: isOpenRouterBaseUrl(runtime.provider.baseUrl)
+            ? runtime.provider.openRouterRouting
+            : undefined,
           timeoutMs: runtime.requestTimeoutMs,
           signal: controller.signal,
+          onResponseHeaders: (headers) => {
+            const picked = pickRateLimitHeaders(headers);
+            if (Object.keys(picked).length > 0) lastRateLimitHeaders = picked;
+          },
           onEvent: (event) => {
             if (controller.signal.aborted) return;
             if (event.type === "reasoning_delta") {
@@ -592,6 +708,8 @@ export function createCustomProvidersBridge(
                 },
               ]);
             } else if (event.type === "text_delta") {
+              if (firstTokenAt === null) firstTokenAt = Date.now();
+              visibleChars += event.text.length;
               closeReasoningIfOpen();
               if (!messageItemId) {
                 itemSeq += 1;
@@ -622,6 +740,40 @@ export function createCustomProvidersBridge(
         closeReasoningIfOpen();
         closeMessageIfOpen(controller.signal.aborted ? "interrupted" : "completed");
 
+        recordSpeedSample({
+          providerId: runtime.provider.id,
+          providerName: runtime.provider.displayName,
+          threadId,
+          providerTurnId: turnId,
+          messageItemId: null,
+          model,
+          apiMode: runtime.provider.apiMode,
+          requestStartedAt,
+          firstTokenAt,
+          endedAt: Date.now(),
+          outputTokens: completion.usage?.outputTokens ?? estimateTokens(messageText),
+          reasoningTokens: 0,
+          estimated: completion.usage === null,
+          chars: visibleChars,
+          text: messageText,
+          contextTokens: completion.usage?.totalTokens ?? null,
+        });
+
+        if (lastRateLimitHeaders) {
+          const capturedAt = Date.now();
+          const windows = windowsFromHeaders(lastRateLimitHeaders, capturedAt);
+          if (windows.length > 0) {
+            writeLimitSnapshot(options.getBridgeDataDir(), {
+              providerId: runtime.provider.id,
+              capturedAt,
+              windows,
+              headers: lastRateLimitHeaders,
+            });
+          }
+        }
+
+        const contextSize = cachedModelContextWindow ?? runtime.provider.contextWindow ?? null;
+
         if (completion.usage) {
           const lastBreakdown: ThreadEventTokenUsageBreakdown = {
             inputTokens: completion.usage.inputTokens,
@@ -637,17 +789,30 @@ export function createCustomProvidersBridge(
               providerTurnId: turnId,
               last: lastBreakdown,
               total: totalUsage,
-              modelContextWindow: cachedModelContextWindow,
+              modelContextWindow: contextSize,
             },
-            {
-              kind: "contextWindow",
-              attach: "open",
-              estimated: false,
-              providerTurnId: turnId,
-              used: lastBreakdown.totalTokens,
-              size: cachedModelContextWindow,
-            },
+            ...(contextSize === null
+              ? []
+              : [
+                  {
+                    kind: "contextWindow" as const,
+                    attach: "open" as const,
+                    estimated: false,
+                    providerTurnId: turnId,
+                    used: lastBreakdown.totalTokens,
+                    size: contextSize,
+                  },
+                ]),
           ]);
+
+          if (contextSize !== null) {
+            writeContextUsage(options.getBridgeDataDir(), threadId, {
+              used: lastBreakdown.totalTokens,
+              size: contextSize,
+              providerId: runtime.provider.id,
+              at: Date.now(),
+            });
+          }
         }
 
         if (controller.signal.aborted) {
@@ -906,6 +1071,9 @@ export function createCustomProvidersBridge(
             timeoutMs: runtime.requestTimeoutMs,
             clientProfile: runtime.provider.clientProfile,
           });
+          for (const entry of models) {
+            contextWindowCache.set(`${providerId}:${entry.id}`, entry.contextWindow ?? null);
+          }
           io.sendResult(request.id, {
             models: mapModelsToAvailable(
               models,
@@ -951,7 +1119,41 @@ export function createCustomProvidersBridge(
       }
 
       case BRIDGE_REQUEST_METHODS.providerUsage: {
-        io.sendResult(request.id, { supported: false });
+        const usageProviderId = extractProviderId(params);
+        if (!usageProviderId) {
+          io.sendResult(request.id, { supported: false });
+          return;
+        }
+        const dataDir = options.getBridgeDataDir();
+        const windows = [...(readLimitSnapshots(dataDir)[usageProviderId]?.windows ?? [])];
+        try {
+          const runtime = readRuntimeProvider(dataDir, usageProviderId);
+          const budget = budgetWindow(
+            usageProviderId,
+            runtime.provider.tokenBudget,
+            readSpeedSamples(dataDir, 4000),
+          );
+          if (budget) windows.push(budget);
+        } catch {
+          // A disabled or missing provider still reports its header windows.
+        }
+        if (windows.length === 0) {
+          io.sendResult(request.id, { supported: false });
+          return;
+        }
+        io.sendResult(request.id, {
+          supported: true,
+          usage: {
+            status: "ok",
+            accountEmail: null,
+            planLabel: null,
+            windows: windows.map((window) => ({
+              label: window.label,
+              usedPercent: window.usedPercent,
+              resetsAt: window.resetsAt,
+            })),
+          },
+        });
         return;
       }
 

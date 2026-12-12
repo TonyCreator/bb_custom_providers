@@ -6,11 +6,16 @@ import {
   useRealtimeConnectionState,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { ProviderFormSubmitData } from "./components/provider-form.tsx";
 import type { ProxyFormSubmitData } from "./components/proxy-form.tsx";
 import { ProvidersTab } from "./providers-tab.tsx";
 import { ProxiesTab } from "./proxies-tab.tsx";
+import {
+  VoiceTab,
+  type ConfigureVoiceInput,
+  type TestVoiceInput,
+} from "./voice-tab.tsx";
 import { stripUndefinedJson } from "./rpc-utils.ts";
 import type {
   ClientProfile,
@@ -18,6 +23,9 @@ import type {
   CustomProvidersRpcContract,
   PluginStateResponse,
   ProviderIconName,
+  ProviderView,
+  VoiceLanguage,
+  VoiceStateView,
 } from "./types.ts";
 
 export interface MainPanelProps {
@@ -25,11 +33,59 @@ export interface MainPanelProps {
   embedded?: boolean;
 }
 
-type ActiveTab = "providers" | "proxies";
+type ActiveTab = "providers" | "proxies" | "voice";
+
+/** The scroll limit never drops below this, so the list stays usable on short panels. */
+const MIN_SCROLL_LIMIT_PX = 160;
+/** Space kept free under the list so the last card does not touch the panel edge. */
+const SCROLL_LIMIT_GAP_PX = 8;
+
+/**
+ * Keeps the scrollable list inside the panel viewport.
+ *
+ * bb renders a plugin panel inside a bounded, `overflow: hidden` column, so a
+ * long list is clipped unless it gets a height limit of its own. The limit is
+ * measured against that container (or the window when the panel is rendered
+ * outside it, as in the settings section) and refreshed on resize.
+ */
+function usePanelScrollLimit(
+  ref: RefObject<HTMLDivElement | null>,
+  enabled: boolean,
+): void {
+  useEffect(() => {
+    if (!enabled) return;
+    const element = ref.current;
+    if (!element) return;
+
+    const measure = () => {
+      const rect = element.getBoundingClientRect();
+      const panel = element.closest('[data-testid="plugin-panel-body"]');
+      const bottom = panel ? panel.getBoundingClientRect().bottom : window.innerHeight;
+      const limit = Math.max(
+        MIN_SCROLL_LIMIT_PX,
+        Math.floor(bottom - rect.top - SCROLL_LIMIT_GAP_PX),
+      );
+      element.style.maxHeight = `${limit}px`;
+    };
+
+    measure();
+
+    const panel = element.closest('[data-testid="plugin-panel-body"]');
+    const observer = panel ? new ResizeObserver(measure) : null;
+    observer?.observe(panel as Element);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [enabled, ref]);
+}
 
 function parseTabFromSubPath(subPath: string | undefined): ActiveTab {
   const clean = (subPath ?? "").replace(/^\/+|\/+$/g, "").toLowerCase();
-  return clean === "proxies" ? "proxies" : "providers";
+  if (clean === "proxies") return "proxies";
+  if (clean === "voice") return "voice";
+  return "providers";
 }
 
 export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
@@ -41,14 +97,22 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
   const activeTab: ActiveTab = embedded ? localTab : parseTabFromSubPath(subPath);
 
   const [state, setState] = useState<PluginStateResponse | null>(null);
+  const [voiceState, setVoiceState] = useState<VoiceStateView | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const prevConnectionRef = useRef(connectionState);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+
+  usePanelScrollLimit(contentRef, !embedded);
 
   const loadState = useCallback(async () => {
     try {
-      const next = await rpc.call("get_state", null);
+      const [next, nextVoice] = await Promise.all([
+        rpc.call("get_state", null),
+        rpc.call("get_voice_state", null).catch(() => null),
+      ]);
       setState(next);
+      if (nextVoice) setVoiceState(nextVoice);
       setLoadError(null);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
@@ -78,7 +142,7 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
       return;
     }
     navigate.toPluginPanel("providers", {
-      subPath: tab === "proxies" ? "proxies" : "",
+      subPath: tab === "providers" ? "" : tab,
     });
   };
 
@@ -96,6 +160,13 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         enabled: data.enabled,
         apiMode: data.apiMode,
         clientProfile: data.clientProfile,
+        tokenBudget: data.tokenBudget,
+        contextWindow: data.contextWindow,
+        voiceModel: data.voiceModel,
+        voiceFallbackModels: data.voiceFallbackModels,
+        voiceLanguage: data.voiceLanguage,
+        voicePrompt: data.voicePrompt,
+        openRouterRouting: data.openRouterRouting,
       }),
     );
     await loadState();
@@ -116,6 +187,13 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         enabled: data.enabled,
         apiMode: data.apiMode,
         clientProfile: data.clientProfile,
+        tokenBudget: data.tokenBudget,
+        contextWindow: data.contextWindow,
+        voiceModel: data.voiceModel,
+        voiceFallbackModels: data.voiceFallbackModels,
+        voiceLanguage: data.voiceLanguage,
+        voicePrompt: data.voicePrompt,
+        openRouterRouting: data.openRouterRouting,
       }),
     );
     await loadState();
@@ -148,6 +226,18 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
     return result;
   };
 
+  const handleFetchOpenRouterCatalog = async (input: {
+    id?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    clearApiKey?: boolean;
+    proxyId?: string | null;
+    requestTimeoutSec?: number;
+    model?: string | null;
+  }) => {
+    return rpc.call("fetch_openrouter_catalog", stripUndefinedJson(input));
+  };
+
   const handleSetAppearance = async (
     id: string,
     iconName: ProviderIconName,
@@ -158,6 +248,12 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
       stripUndefinedJson({ id, iconName, iconColorId }),
     );
     await loadState();
+  };
+
+  const handleApplyBrandLogos = async () => {
+    const res = await rpc.call("apply_brand_logos", null);
+    await loadState();
+    return res.updatedIds;
   };
 
   const handleCreateProxy = async (data: ProxyFormSubmitData) => {
@@ -217,8 +313,67 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
     return res;
   };
 
+  const handleConfigureVoice = async (input: ConfigureVoiceInput) => {
+    const res = await rpc.call("configure_voice", stripUndefinedJson(input));
+    setVoiceState(res.voiceState);
+    await loadState();
+  };
+
+  const handleSaveProviderVoiceOnly = async (
+    providerId: string,
+    patch: {
+      voiceModel: string | null;
+      voiceFallbackModels: string[];
+      voiceLanguage: VoiceLanguage;
+      voicePrompt: string | null;
+      enabled?: boolean;
+    },
+  ) => {
+    await rpc.call(
+      "update_provider",
+      stripUndefinedJson({
+        id: providerId,
+        voiceModel: patch.voiceModel,
+        voiceFallbackModels: patch.voiceFallbackModels,
+        voiceLanguage: patch.voiceLanguage,
+        voicePrompt: patch.voicePrompt,
+        enabled: patch.enabled,
+      }),
+    );
+    await loadState();
+  };
+
+  const handleTestVoice = async (input: TestVoiceInput) => {
+    return rpc.call("test_voice", stripUndefinedJson(input));
+  };
+
+  const handleSelectForVoice = async (provider: ProviderView) => {
+    const res = await rpc.call(
+      "configure_voice",
+      stripUndefinedJson({
+        mode: "service",
+        providerId: provider.id,
+      }),
+    );
+    setVoiceState(res.voiceState);
+    await loadState();
+  };
+
+  const activeVoiceProviderId =
+    state &&
+    voiceState?.selection.mode === "service" &&
+    voiceState.selection.pluginId === state.pluginId
+      ? voiceState.selection.serviceId
+      : null;
+
   return (
-    <div className={embedded ? "space-y-4" : "mx-auto max-w-4xl space-y-5 p-6"}>
+    <div
+      className={
+        embedded
+          ? "flex flex-col gap-4"
+          : "mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col gap-5 p-6"
+      }
+    >
       {!embedded && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -237,7 +392,7 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         </div>
       )}
 
-      <div className="flex items-center gap-1 border-b border-border">
+      <div className="flex shrink-0 items-center gap-1 border-b border-border">
         <button
           type="button"
           onClick={() => handleSelectTab("providers")}
@@ -260,49 +415,81 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         >
           Прокси {state ? `(${state.proxies.length})` : ""}
         </button>
+        <button
+          type="button"
+          onClick={() => handleSelectTab("voice")}
+          className={`border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+            activeTab === "voice"
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Голосовой ввод
+        </button>
       </div>
 
-      {loading && !state ? (
-        <div className="rounded-xl border border-border bg-card p-6 text-center text-xs text-muted-foreground">
-          Загрузка конфигурации Custom Providers...
-        </div>
-      ) : loadError ? (
-        <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-xs text-destructive">
-          <div>Не удалось загрузить состояние плагина: {loadError}</div>
-          <button
-            type="button"
-            onClick={() => void loadState()}
-            className="mt-2 rounded-md border border-destructive/40 bg-background px-2.5 py-1 text-xs text-destructive hover:bg-destructive/10"
-          >
-            Повторить
-          </button>
-        </div>
-      ) : state ? (
-        activeTab === "providers" ? (
-          <ProvidersTab
-            pluginId={state.pluginId}
-            providers={state.providers}
-            proxies={state.proxies}
-            palette={state.palette}
-            icons={state.icons}
-            onCreateProvider={handleCreateProvider}
-            onUpdateProvider={handleUpdateProvider}
-            onToggleProvider={handleToggleProvider}
-            onDeleteProvider={handleDeleteProvider}
-            onTestProvider={handleTestProvider}
-            onSetAppearance={handleSetAppearance}
-          />
-        ) : (
-          <ProxiesTab
-            proxies={state.proxies}
-            onCreateProxy={handleCreateProxy}
-            onUpdateProxy={handleUpdateProxy}
-            onToggleProxy={handleToggleProxy}
-            onDeleteProxy={handleDeleteProxy}
-            onTestProxy={handleTestProxy}
-          />
-        )
-      ) : null}
+      <div
+        ref={contentRef}
+        data-testid="custom-providers-content"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1"
+      >
+        {loading && !state ? (
+          <div className="rounded-xl border border-border bg-card p-6 text-center text-xs text-muted-foreground">
+            Загрузка конфигурации Custom Providers...
+          </div>
+        ) : loadError ? (
+          <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-xs text-destructive">
+            <div>Не удалось загрузить состояние плагина: {loadError}</div>
+            <button
+              type="button"
+              onClick={() => void loadState()}
+              className="mt-2 rounded-md border border-destructive/40 bg-background px-2.5 py-1 text-xs text-destructive hover:bg-destructive/10"
+            >
+              Повторить
+            </button>
+          </div>
+        ) : state ? (
+          activeTab === "providers" ? (
+            <ProvidersTab
+              pluginId={state.pluginId}
+              providers={state.providers}
+              proxies={state.proxies}
+              palette={state.palette}
+              icons={state.icons}
+              activeVoiceProviderId={activeVoiceProviderId}
+              onCreateProvider={handleCreateProvider}
+              onUpdateProvider={handleUpdateProvider}
+              onToggleProvider={handleToggleProvider}
+              onDeleteProvider={handleDeleteProvider}
+              onSelectForVoice={handleSelectForVoice}
+              onTestProvider={handleTestProvider}
+              onFetchOpenRouterCatalog={handleFetchOpenRouterCatalog}
+              onSetAppearance={handleSetAppearance}
+              onApplyBrandLogos={handleApplyBrandLogos}
+            />
+          ) : activeTab === "voice" ? (
+            <VoiceTab
+              pluginId={state.pluginId}
+              providers={state.providers}
+              voiceState={voiceState}
+              onConfigureVoice={handleConfigureVoice}
+              onSaveProviderVoiceOnly={handleSaveProviderVoiceOnly}
+              onRefreshModels={(id) => handleTestProvider({ id, persistResult: true })}
+              onTestVoice={handleTestVoice}
+              onOpenProvidersTab={() => handleSelectTab("providers")}
+            />
+          ) : (
+            <ProxiesTab
+              proxies={state.proxies}
+              onCreateProxy={handleCreateProxy}
+              onUpdateProxy={handleUpdateProxy}
+              onToggleProxy={handleToggleProxy}
+              onDeleteProxy={handleDeleteProxy}
+              onTestProxy={handleTestProxy}
+            />
+          )
+        ) : null}
+      </div>
     </div>
   );
 }

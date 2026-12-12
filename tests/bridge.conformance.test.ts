@@ -593,7 +593,10 @@ describe("Provider Bridge conformance and session lifecycle", () => {
       await client.waitForResponse(11);
       await waitForDeltaMatch(
         () => client.messages,
-        (m) => m.method === "thread/delta" && JSON.stringify(m.params).includes('"status":"completed"'),
+        (m) =>
+          m.method === "thread/delta" &&
+          JSON.stringify(m.params).includes('"kind":"turn.boundary"') &&
+          JSON.stringify(m.params).includes('"status":"completed"'),
       );
       assert.equal(fs.readFileSync(path.join(workDir, "hello.txt"), "utf8"), "world");
 
@@ -609,7 +612,10 @@ describe("Provider Bridge conformance and session lifecycle", () => {
       await client.waitForResponse(111);
       await waitForDeltaMatch(
         () => client.messages,
-        (m) => m.method === "thread/delta" && JSON.stringify(m.params).includes('"status":"completed"'),
+        (m) =>
+          m.method === "thread/delta" &&
+          JSON.stringify(m.params).includes('"kind":"turn.boundary"') &&
+          JSON.stringify(m.params).includes('"status":"completed"'),
       );
       assert.ok(JSON.stringify(client.messages).includes("BASH_OK"));
 
@@ -634,7 +640,10 @@ describe("Provider Bridge conformance and session lifecycle", () => {
       await client.waitForResponse(113);
       await waitForDeltaMatch(
         () => client.messages,
-        (m) => m.method === "thread/delta" && JSON.stringify(m.params).includes('"status":"completed"'),
+        (m) =>
+          m.method === "thread/delta" &&
+          JSON.stringify(m.params).includes('"kind":"turn.boundary"') &&
+          JSON.stringify(m.params).includes('"status":"completed"'),
       );
       assert.ok(JSON.stringify(client.messages).includes("disallowed"));
 
@@ -656,7 +665,10 @@ describe("Provider Bridge conformance and session lifecycle", () => {
       await client.waitForResponse(12);
       await waitForDeltaMatch(
         () => client.messages,
-        (m) => m.method === "thread/delta" && JSON.stringify(m.params).includes('"status":"completed"'),
+        (m) =>
+          m.method === "thread/delta" &&
+          JSON.stringify(m.params).includes('"kind":"turn.boundary"') &&
+          JSON.stringify(m.params).includes('"status":"completed"'),
       );
       assert.equal(fs.existsSync(path.join(workDir, "hello.txt")), false);
       assert.ok(JSON.stringify(client.messages).includes("disabled in plan mode"));

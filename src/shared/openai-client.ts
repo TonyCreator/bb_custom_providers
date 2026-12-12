@@ -1,7 +1,14 @@
 // TypeScript | src/shared/openai-client.ts | OpenAI-compatible HTTP/SSE client for /models, /chat/completions, and /responses
 
 import { fetchWithProxy } from "./proxy-transport.ts";
-import type { ApiMode, ClientProfile } from "./schemas.ts";
+import {
+  DEFAULT_VOICE_LANGUAGE,
+  normalizeProviderNames,
+  type ApiMode,
+  type ClientProfile,
+  type OpenRouterRouting,
+  type VoiceLanguage,
+} from "./schemas.ts";
 
 export class OpenAiHttpError extends Error {
   readonly status: number;
@@ -35,7 +42,8 @@ export interface OpenAiToolCall {
 
 export type OpenAiContentPart =
   | { type: "text"; text: string }
-  | { type: "image_url"; image_url: { url: string } };
+  | { type: "image_url"; image_url: { url: string } }
+  | { type: "input_audio"; input_audio: { data: string; format: string } };
 
 export type OpenAiChatMessage =
   | { role: "system"; content: string }
@@ -97,10 +105,14 @@ export interface StreamChatCompletionParams {
   sessionId?: string | null;
   messages: OpenAiChatMessage[];
   tools?: OpenAiToolDefinition[];
+  /** OpenRouter provider routing; rendered as the `provider` request field. */
+  providerRouting?: OpenRouterRouting | null;
   reasoningEffort?: string | null;
   timeoutMs?: number;
   signal?: AbortSignal;
   onEvent?: (event: OpenAiStreamEvent) => void;
+  /** Receives the transport response headers, for rate-limit telemetry. */
+  onResponseHeaders?: (headers: Headers) => void;
 }
 
 export interface ChatCompletionResult {
@@ -111,9 +123,27 @@ export interface ChatCompletionResult {
   finishReason: string | null;
 }
 
+export type AudioTranscoder = (audio: File) => Promise<File | null>;
+
+export interface TranscribeAudioParams {
+  baseUrl: string;
+  apiKey?: string | null;
+  proxyUrl?: string | null;
+  model: string;
+  audio: File;
+  hint?: string | null;
+  language?: VoiceLanguage | null;
+  customPrompt?: string | null;
+  clientProfile?: ClientProfile | null;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  transcodeToWav?: AudioTranscoder | null;
+}
+
 export interface OpenAiClient {
   listModels(params: ListModelsParams): Promise<OpenAiModelInfo[]>;
   streamChatCompletion(params: StreamChatCompletionParams): Promise<ChatCompletionResult>;
+  transcribeAudio?(params: TranscribeAudioParams): Promise<string>;
 }
 
 function buildAuthHeaders(
@@ -319,7 +349,9 @@ export function toResponsesInput(messages: OpenAiChatMessage[]): {
           : message.content.map((part) =>
               part.type === "image_url"
                 ? { type: "input_image", image_url: part.image_url.url }
-                : { type: "input_text", text: part.text },
+                : part.type === "input_audio"
+                  ? { type: "input_audio", input_audio: part.input_audio }
+                  : { type: "input_text", text: part.text },
             );
       input.push({ type: "message", role: "user", content });
       continue;
@@ -375,10 +407,54 @@ function mapReasoningEffort(level: string | null | undefined): string | null {
   return null;
 }
 
+/**
+ * Renders the OpenRouter `provider` request field from stored routing settings.
+ * Returns null when routing is off, so nothing is sent to other gateways.
+ */
+export function buildOpenRouterProviderParams(
+  routing: OpenRouterRouting | null | undefined,
+): Record<string, unknown> | null {
+  if (!routing) return null;
+  const names = normalizeProviderNames(routing.order);
+  const hasSort = Boolean(routing.sort && routing.sort !== "default");
+  const hasRequireParams = Boolean(routing.requireParameters);
+  const hasDataCollection = Boolean(
+    routing.dataCollection && routing.dataCollection !== "default",
+  );
+
+  if (routing.mode === "auto") {
+    if (!hasSort && !hasRequireParams && !hasDataCollection) return null;
+  } else if (names.length === 0) {
+    if (!hasSort && !hasRequireParams && !hasDataCollection) return null;
+  }
+
+  const params: Record<string, unknown> = {};
+  if (routing.mode === "only" && names.length > 0) {
+    params.only = names;
+    params.allow_fallbacks = false;
+  } else if (routing.mode === "prefer" && names.length > 0) {
+    params.order = names;
+    if (!routing.allowFallbacks) {
+      params.allow_fallbacks = false;
+    }
+  }
+  if (hasSort) {
+    params.sort = routing.sort;
+  }
+  if (hasRequireParams) {
+    params.require_parameters = true;
+  }
+  if (hasDataCollection) {
+    params.data_collection = routing.dataCollection;
+  }
+  return Object.keys(params).length > 0 ? params : null;
+}
+
 function buildResponsesBody(
   params: StreamChatCompletionParams,
   includeOptionalFields: boolean,
 ): Record<string, unknown> {
+  const providerRoutingParams = buildOpenRouterProviderParams(params.providerRouting);
   const { instructions, input } = toResponsesInput(params.messages);
   const payload: Record<string, unknown> = {
     model: params.model,
@@ -386,6 +462,9 @@ function buildResponsesBody(
     stream: true,
     store: false,
   };
+  if (providerRoutingParams) {
+    payload.provider = providerRoutingParams;
+  }
   if (instructions.trim()) {
     payload.instructions = instructions;
   }
@@ -450,6 +529,7 @@ async function streamResponsesCompletion(
     );
 
   let response = await post(true);
+  params.onResponseHeaders?.(response.headers);
 
   // Gateways may reject reasoning/optional fields; retry once with the bare body.
   if (response.status === 400) {
@@ -465,6 +545,7 @@ async function streamResponsesCompletion(
     }
     if (retryable) {
       response = await post(false);
+      params.onResponseHeaders?.(response.headers);
     } else {
       throw new OpenAiHttpError(response.status, firstBody);
     }
@@ -726,6 +807,216 @@ async function streamResponsesCompletion(
   };
 }
 
+const AUDIO_MIME_TO_FORMAT: Record<string, string> = {
+  "audio/webm": "webm",
+  "video/webm": "webm",
+  "audio/ogg": "ogg",
+  "audio/opus": "ogg",
+  "audio/mp4": "mp4",
+  "audio/x-m4a": "mp4",
+  "audio/m4a": "mp4",
+  "audio/aac": "aac",
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/wave": "wav",
+  "audio/flac": "flac",
+  "audio/x-flac": "flac",
+};
+
+const AUDIO_EXT_TO_FORMAT: Record<string, string> = {
+  webm: "webm",
+  ogg: "ogg",
+  oga: "ogg",
+  opus: "ogg",
+  mp4: "mp4",
+  m4a: "mp4",
+  aac: "aac",
+  mp3: "mp3",
+  wav: "wav",
+  flac: "flac",
+};
+
+export function detectAudioFormat(audio: File): string | null {
+  const mime = audio.type.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (mime && AUDIO_MIME_TO_FORMAT[mime]) {
+    return AUDIO_MIME_TO_FORMAT[mime];
+  }
+  const ext = audio.name.split(".").pop()?.trim().toLowerCase() ?? "";
+  return AUDIO_EXT_TO_FORMAT[ext] ?? null;
+}
+
+export function isAudioTranscriptionsModel(model: string): boolean {
+  return /^(whisper[-_]|gpt-4o-.*transcribe|distil-whisper)/i.test(model.trim());
+}
+
+export function cleanTranscriptText(raw: string): string {
+  let text = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  if (
+    text.length >= 2 &&
+    ((text.startsWith('"') && text.endsWith('"')) ||
+      (text.startsWith("«") && text.endsWith("»")))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
+const VOICE_TRANSCRIPTION_SYSTEM_PROMPTS: Record<VoiceLanguage, string> = {
+  ru:
+    "You are an accurate Russian speech-to-text transcriber. Transcribe spoken Russian audio verbatim in Cyrillic Russian, preserving English technical terms, product names, punctuation, and capitalization accurately. Output ONLY the raw transcript text with no quotes, markdown, or commentary. If there is no intelligible speech, output an empty string.",
+  auto:
+    "You are an accurate speech-to-text transcriber. Transcribe the user's audio verbatim in the original spoken language (Russian, English, or mixed speech). Preserve technical terms, punctuation, and capitalization accurately. Output ONLY the raw transcript text with no quotes, markdown, or commentary. If there is no intelligible speech, output an empty string.",
+  en:
+    "You are an accurate English speech-to-text transcriber. Transcribe the user's audio verbatim in English, preserving technical terms, punctuation, and capitalization accurately. Output ONLY the raw transcript text with no quotes, markdown, or commentary. If there is no intelligible speech, output an empty string.",
+};
+
+function buildVoiceChatPrompts(
+  language: VoiceLanguage,
+  hint: string | null,
+  customPrompt: string | null,
+): { systemPrompt: string; userPrompt: string } {
+  let systemPrompt = VOICE_TRANSCRIPTION_SYSTEM_PROMPTS[language];
+  if (customPrompt) {
+    systemPrompt = `${systemPrompt} Vocabulary and domain guidance: ${customPrompt}`;
+  }
+
+  if (language === "ru") {
+    const userPrompt = hint
+      ? `Транскрибируй русскую речь на аудио дословно. Контекст у курсора (только для точного написания терминов, не повторяй его): ${hint}`
+      : "Транскрибируй русскую речь на аудио дословно.";
+    return { systemPrompt, userPrompt };
+  }
+
+  const baseInstruction =
+    language === "en" ? "Transcribe this English audio verbatim." : "Transcribe this audio verbatim.";
+  const userPrompt = hint
+    ? `${baseInstruction} Context near cursor (for spelling of terms only, do not repeat it): ${hint}`
+    : baseInstruction;
+  return { systemPrompt, userPrompt };
+}
+
+let cachedFfmpegAvailable: boolean | null = null;
+
+/** Probes once whether `ffmpeg` is available on PATH for browser audio conversion. */
+export async function isFfmpegAvailable(): Promise<boolean> {
+  if (cachedFfmpegAvailable !== null) {
+    return cachedFfmpegAvailable;
+  }
+  try {
+    const { spawn } = await import("node:child_process");
+    cachedFfmpegAvailable = await new Promise<boolean>((resolve) => {
+      const proc = spawn("ffmpeg", ["-version"], { stdio: "ignore", windowsHide: true });
+      const timer = setTimeout(() => {
+        proc.kill();
+        resolve(false);
+      }, 4000);
+      proc.once("error", () => {
+        clearTimeout(timer);
+        resolve(false);
+      });
+      proc.once("exit", (code) => {
+        clearTimeout(timer);
+        resolve(code === 0);
+      });
+    });
+  } catch {
+    cachedFfmpegAvailable = false;
+  }
+  return cachedFfmpegAvailable;
+}
+
+/** Transcodes WebM/Ogg/MP4/AAC/FLAC audio into seekable 16 kHz mono PCM WAV via `ffmpeg`. */
+export async function transcodeAudioToWavWithFfmpeg(audio: File): Promise<File | null> {
+  let tempDir: string | null = null;
+  let fsMod: typeof import("node:fs") | null = null;
+  try {
+    const [cpMod, loadedFs, osMod, pathMod] = await Promise.all([
+      import("node:child_process"),
+      import("node:fs"),
+      import("node:os"),
+      import("node:path"),
+    ]);
+    fsMod = loadedFs;
+
+    const inputBytes = Buffer.from(await audio.arrayBuffer());
+    if (inputBytes.length === 0) return null;
+
+    tempDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), "cp-wav-"));
+    const ext = detectAudioFormat(audio) ?? "bin";
+    const inPath = pathMod.join(tempDir, `in.${ext}`);
+    const outPath = pathMod.join(tempDir, "out.wav");
+    fsMod.writeFileSync(inPath, inputBytes);
+
+    const ok = await new Promise<boolean>((resolve) => {
+      const proc = cpMod.spawn(
+        "ffmpeg",
+        [
+          "-y",
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-i",
+          inPath,
+          "-ac",
+          "1",
+          "-ar",
+          "16000",
+          "-f",
+          "wav",
+          outPath,
+        ],
+        { stdio: "ignore", windowsHide: true },
+      );
+      let settled = false;
+      const done = (res: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(res);
+      };
+      const timer = setTimeout(() => {
+        proc.kill();
+        done(false);
+      }, 15_000);
+      proc.once("error", () => done(false));
+      proc.once("exit", (code: number | null) => done(code === 0));
+    });
+
+    if (!ok || !fsMod.existsSync(outPath)) return null;
+    const wav = fsMod.readFileSync(outPath);
+    if (wav.length <= 44) return null;
+    const stem = (audio.name || "recording").replace(/\.[^./\\]+$/, "") || "recording";
+    return new File([wav], `${stem}.wav`, { type: "audio/wav" });
+  } catch {
+    return null;
+  } finally {
+    if (tempDir && fsMod) {
+      try {
+        fsMod.rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup failures.
+      }
+    }
+  }
+}
+
+async function normalizeAudioToWav(
+  source: File,
+  format: string,
+  transcoder: AudioTranscoder | null,
+): Promise<{ file: File; format: string; converted: boolean }> {
+  if (format === "wav" || !transcoder) {
+    return { file: source, format, converted: false };
+  }
+  const converted = await transcoder(source).catch(() => null);
+  if (!converted || converted.size === 0) {
+    return { file: source, format, converted: false };
+  }
+  return { file: converted, format: "wav", converted: true };
+}
+
 export function createFetchOpenAiClient(): OpenAiClient {
   return {
     async listModels(params: ListModelsParams): Promise<OpenAiModelInfo[]> {
@@ -773,12 +1064,16 @@ export function createFetchOpenAiClient(): OpenAiClient {
       );
       headers.Accept = "text/event-stream, application/json";
 
+      const providerRoutingParams = buildOpenRouterProviderParams(params.providerRouting);
       const buildBody = (includeOptionalFields: boolean): Record<string, unknown> => {
         const payload: Record<string, unknown> = {
           model: params.model,
           messages: params.messages,
           stream: true,
         };
+        if (providerRoutingParams) {
+          payload.provider = providerRoutingParams;
+        }
         if (params.tools && params.tools.length > 0) {
           payload.tools = params.tools;
         }
@@ -802,6 +1097,7 @@ export function createFetchOpenAiClient(): OpenAiClient {
         params.proxyUrl,
         params.timeoutMs,
       );
+      params.onResponseHeaders?.(response.headers);
 
       // Single fallback retry without stream_options / reasoning_effort if server rejects with 400
       if (response.status === 400) {
@@ -817,6 +1113,7 @@ export function createFetchOpenAiClient(): OpenAiClient {
           params.proxyUrl,
           params.timeoutMs,
         );
+        params.onResponseHeaders?.(response.headers);
       }
 
       if (!response.ok) {
@@ -1051,6 +1348,205 @@ export function createFetchOpenAiClient(): OpenAiClient {
         usage: finalUsage,
         finishReason,
       };
+    },
+
+    async transcribeAudio(params: TranscribeAudioParams): Promise<string> {
+      const initialFormat = detectAudioFormat(params.audio);
+      if (!initialFormat) {
+        throw new Error(
+          `Unsupported audio format "${params.audio.type || params.audio.name}". Use WebM, Ogg, MP4/M4A, MP3, WAV, FLAC, or AAC.`,
+        );
+      }
+
+      const base = params.baseUrl.replace(/\/+$/, "");
+      const language: VoiceLanguage = params.language ?? DEFAULT_VOICE_LANGUAGE;
+      const hint = params.hint?.trim() ? params.hint.trim().slice(-300) : null;
+      const customPrompt = params.customPrompt?.trim()
+        ? params.customPrompt.trim().slice(0, 1000)
+        : null;
+      const transcoder =
+        params.transcodeToWav === undefined
+          ? transcodeAudioToWavWithFfmpeg
+          : params.transcodeToWav;
+
+      if (isAudioTranscriptionsModel(params.model)) {
+        const postMultipart = async (audioFile: File, fmt: string) => {
+          const form = new FormData();
+          form.append("file", audioFile, audioFile.name || `recording.${fmt}`);
+          form.append("model", params.model);
+          if (language === "ru" || language === "en") {
+            form.append("language", language);
+          }
+          const combinedPrompt = [customPrompt, hint].filter(Boolean).join(". ");
+          if (combinedPrompt) {
+            form.append("prompt", combinedPrompt.slice(0, 600));
+          }
+          const serialized = new Response(form);
+          const contentType = serialized.headers.get("content-type");
+          const bodyBuf = Buffer.from(await serialized.arrayBuffer());
+          const headers = buildAuthHeaders(params.apiKey, false, params.clientProfile);
+          if (contentType) {
+            headers["Content-Type"] = contentType;
+          }
+
+          return fetchWithProxy(
+            `${base}/audio/transcriptions`,
+            {
+              method: "POST",
+              headers,
+              body: bodyBuf,
+              signal: params.signal,
+            },
+            params.proxyUrl,
+            params.timeoutMs,
+          );
+        };
+
+        let response = await postMultipart(params.audio, initialFormat);
+        if ((response.status === 400 || response.status === 415) && initialFormat !== "wav") {
+          const errBody = await response.text().catch(() => "");
+          if (
+            /format|codec|decode|unsupported|wav|webm|ogg|mp4|invalid_audio|invalid or damaged|corrupt/i.test(
+              errBody,
+            )
+          ) {
+            const converted = await normalizeAudioToWav(params.audio, initialFormat, transcoder);
+            if (converted.converted) {
+              response = await postMultipart(converted.file, converted.format);
+            } else {
+              throw new OpenAiHttpError(response.status, errBody);
+            }
+          } else {
+            throw new OpenAiHttpError(response.status, errBody);
+          }
+        }
+
+        if (!response.ok) {
+          const body = await response.text().catch(() => "");
+          throw new OpenAiHttpError(response.status, body);
+        }
+
+        const rawBody = await response.text();
+        try {
+          const parsed = JSON.parse(rawBody) as { text?: unknown };
+          if (typeof parsed.text === "string") {
+            return cleanTranscriptText(parsed.text);
+          }
+        } catch {
+          // Plain text response format fallback.
+        }
+        return cleanTranscriptText(rawBody);
+      }
+
+      // Most OpenAI Chat Completions and Omni gateways only accept `wav` or `mp3`
+      // inside `input_audio`, whereas browsers record `webm`/`ogg`/`mp4`.
+      let activeAudio = params.audio;
+      let activeFormat = initialFormat;
+      if (initialFormat !== "wav" && initialFormat !== "mp3") {
+        const preConverted = await normalizeAudioToWav(params.audio, initialFormat, transcoder);
+        activeAudio = preConverted.file;
+        activeFormat = preConverted.format;
+      }
+
+      const { systemPrompt, userPrompt } = buildVoiceChatPrompts(language, hint, customPrompt);
+      const headers = buildAuthHeaders(params.apiKey, true, params.clientProfile);
+      const endpoint = `${base}/chat/completions`;
+
+      const postChat = async (
+        audioFile: File,
+        fmt: string,
+        includeReasoningEffort: boolean,
+      ) => {
+        const audioBase64 = Buffer.from(await audioFile.arrayBuffer()).toString("base64");
+        const body = JSON.stringify({
+          model: params.model,
+          ...(includeReasoningEffort ? { reasoning_effort: "none" } : {}),
+          temperature: 0,
+          max_tokens: 4096,
+          stream: false,
+          messages: [
+            { role: "system", content: systemPrompt },
+            {
+              role: "user",
+              content: [
+                { type: "text", text: userPrompt },
+                {
+                  type: "input_audio",
+                  input_audio: { data: audioBase64, format: fmt },
+                },
+              ],
+            },
+          ],
+        });
+        return fetchWithProxy(
+          endpoint,
+          {
+            method: "POST",
+            headers,
+            body,
+            signal: params.signal,
+          },
+          params.proxyUrl,
+          params.timeoutMs,
+        );
+      };
+
+      let includeReasoning = true;
+      let response = await postChat(activeAudio, activeFormat, includeReasoning);
+
+      for (let attempt = 0; attempt < 2 && response.status === 400; attempt += 1) {
+        const errBody = await response.text().catch(() => "");
+        if (
+          includeReasoning &&
+          /reasoning_effort|unsupported|unknown.*parameter/i.test(errBody)
+        ) {
+          includeReasoning = false;
+          response = await postChat(activeAudio, activeFormat, includeReasoning);
+          continue;
+        }
+        if (
+          activeFormat !== "wav" &&
+          /deserialize|variant|format|audio|wav|ChatCompletionRequestUserMessageContent|unsupported/i.test(
+            errBody,
+          )
+        ) {
+          const converted = await normalizeAudioToWav(activeAudio, activeFormat, transcoder);
+          if (converted.converted) {
+            activeAudio = converted.file;
+            activeFormat = converted.format;
+            response = await postChat(activeAudio, activeFormat, includeReasoning);
+            continue;
+          }
+        }
+        throw new OpenAiHttpError(response.status, errBody);
+      }
+
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        throw new OpenAiHttpError(response.status, body);
+      }
+
+      const rawText = await response.text();
+      let payload: unknown;
+      try {
+        payload = JSON.parse(rawText);
+      } catch {
+        throw new Error("Invalid JSON returned by transcription endpoint.");
+      }
+
+      const rec = asRecord(payload);
+      const choices = Array.isArray(rec?.choices) ? rec.choices : [];
+      const firstChoice = asRecord(choices[0]);
+      const message = asRecord(firstChoice?.message);
+      const content = cleanTranscriptText(
+        extractTextContent(message?.content ?? firstChoice?.text),
+      );
+      if (!content && firstChoice?.finish_reason === "length") {
+        throw new Error(
+          "Voice model exhausted completion tokens during reasoning before emitting a transcript.",
+        );
+      }
+      return content;
     },
   };
 }

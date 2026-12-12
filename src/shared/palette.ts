@@ -1,6 +1,6 @@
 // TypeScript | src/shared/palette.ts | Provider icon vocabulary, color tint presets, and deterministic color assignment
 
-export const ICON_NAMES = [
+export const GENERIC_ICON_NAMES = [
   "cpu",
   "spark",
   "globe",
@@ -9,6 +9,22 @@ export const ICON_NAMES = [
   "terminal",
   "layers",
   "orbit",
+] as const;
+
+export type GenericIconName = (typeof GENERIC_ICON_NAMES)[number];
+
+export const BRAND_ICON_NAMES = [
+  "openrouter",
+  "cheapvibecode",
+  "omniroute",
+  "hcnsec",
+] as const;
+
+export type BrandIconName = (typeof BRAND_ICON_NAMES)[number];
+
+export const ICON_NAMES = [
+  ...GENERIC_ICON_NAMES,
+  ...BRAND_ICON_NAMES,
 ] as const;
 
 export type ProviderIconName = (typeof ICON_NAMES)[number];
@@ -97,4 +113,122 @@ export function resolveEffectiveIconTint(provider: {
 }): IconTint {
   const preset = getColorPresetById(provider.iconColorId);
   return preset ? { ...preset.tint } : { ...NEUTRAL_ICON_TINT };
+}
+
+export interface BrandLogoMeta {
+  id: BrandIconName;
+  label: string;
+  colorId: ColorPresetId;
+  hosts: readonly string[];
+  ports?: readonly number[];
+  nameMatches: readonly string[];
+}
+
+export const BRAND_LOGOS: readonly BrandLogoMeta[] = [
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    colorId: "violet",
+    hosts: ["openrouter.ai"],
+    nameMatches: ["openrouter"],
+  },
+  {
+    id: "cheapvibecode",
+    label: "CheapVibeCode",
+    colorId: "emerald",
+    hosts: ["cheapvibecode.ru"],
+    nameMatches: ["cheapvibecode"],
+  },
+  {
+    id: "omniroute",
+    label: "OmniRoute",
+    colorId: "rose",
+    hosts: [],
+    ports: [20128],
+    nameMatches: ["omniroute"],
+  },
+  {
+    id: "hcnsec",
+    label: "HCNSEC",
+    colorId: "cyan",
+    hosts: ["hcnsec.cn"],
+    nameMatches: ["hcnsec"],
+  },
+];
+
+const BRAND_LOGO_MAP = new Map<BrandIconName, BrandLogoMeta>(
+  BRAND_LOGOS.map((brand) => [brand.id, brand]),
+);
+const GENERIC_ICON_SET = new Set<string>(GENERIC_ICON_NAMES);
+const BRAND_ICON_SET = new Set<string>(BRAND_ICON_NAMES);
+
+export function isGenericIconName(iconName: string): iconName is GenericIconName {
+  return GENERIC_ICON_SET.has(iconName);
+}
+
+export function isBrandIconName(iconName: string): iconName is BrandIconName {
+  return BRAND_ICON_SET.has(iconName);
+}
+
+export function getBrandLogoByIconName(
+  iconName: string | null | undefined,
+): BrandLogoMeta | null {
+  if (!iconName || !isBrandIconName(iconName)) return null;
+  return BRAND_LOGO_MAP.get(iconName) ?? null;
+}
+
+function normalizeMatchText(value: string | null | undefined): string {
+  return (value ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function isLocalhostName(hostname: string): boolean {
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "[::1]";
+}
+
+export function detectBrandLogo(provider: {
+  id?: string | null;
+  displayName?: string | null;
+  baseUrl?: string | null;
+}): BrandLogoMeta | null {
+  if (provider.baseUrl) {
+    try {
+      const parsed = new URL(provider.baseUrl);
+      const hostname = parsed.hostname.toLowerCase();
+      const portNum = parsed.port ? Number(parsed.port) : null;
+      for (const brand of BRAND_LOGOS) {
+        if (
+          brand.hosts.some(
+            (host) => hostname === host || hostname.endsWith(`.${host}`),
+          )
+        ) {
+          return brand;
+        }
+        if (
+          portNum !== null &&
+          isLocalhostName(hostname) &&
+          brand.ports?.includes(portNum)
+        ) {
+          return brand;
+        }
+      }
+    } catch {
+      // Ignore malformed URLs and fall back to name/id matching.
+    }
+  }
+
+  const normalizedId = normalizeMatchText(provider.id);
+  const normalizedName = normalizeMatchText(provider.displayName);
+  for (const brand of BRAND_LOGOS) {
+    if (
+      brand.nameMatches.some(
+        (needle) =>
+          (normalizedId && normalizedId.includes(needle)) ||
+          (normalizedName && normalizedName.includes(needle)),
+      )
+    ) {
+      return brand;
+    }
+  }
+
+  return null;
 }
