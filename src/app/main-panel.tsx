@@ -9,6 +9,7 @@ import {
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { ProviderFormSubmitData } from "./components/provider-form.tsx";
 import type { ProxyFormSubmitData } from "./components/proxy-form.tsx";
+import { AntigravityTab } from "./antigravity-tab.tsx";
 import { ProvidersTab } from "./providers-tab.tsx";
 import { ProxiesTab } from "./proxies-tab.tsx";
 import {
@@ -18,6 +19,9 @@ import {
 } from "./voice-tab.tsx";
 import { stripUndefinedJson } from "./rpc-utils.ts";
 import type {
+  AntigravityConnectActionResult,
+  AntigravityConnectDoctorResult,
+  AntigravityConnectStatusView,
   ApiMode,
   ClientProfile,
   ColorPresetId,
@@ -34,7 +38,7 @@ export interface MainPanelProps {
   embedded?: boolean;
 }
 
-type ActiveTab = "providers" | "proxies" | "voice";
+type ActiveTab = "providers" | "proxies" | "voice" | "antigravity";
 
 /** The scroll limit never drops below this, so the list stays usable on short panels. */
 const MIN_SCROLL_LIMIT_PX = 160;
@@ -86,6 +90,7 @@ function parseTabFromSubPath(subPath: string | undefined): ActiveTab {
   const clean = (subPath ?? "").replace(/^\/+|\/+$/g, "").toLowerCase();
   if (clean === "proxies") return "proxies";
   if (clean === "voice") return "voice";
+  if (clean === "antigravity") return "antigravity";
   return "providers";
 }
 
@@ -99,6 +104,12 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
 
   const [state, setState] = useState<PluginStateResponse | null>(null);
   const [voiceState, setVoiceState] = useState<VoiceStateView | null>(null);
+  const [antigravityStatus, setAntigravityStatus] =
+    useState<AntigravityConnectStatusView | null>(null);
+  const [antigravityDoctor, setAntigravityDoctor] =
+    useState<AntigravityConnectDoctorResult | null>(null);
+  const [antigravityBusy, setAntigravityBusy] = useState(false);
+  const [antigravityMessage, setAntigravityMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const prevConnectionRef = useRef(connectionState);
@@ -108,12 +119,14 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
 
   const loadState = useCallback(async () => {
     try {
-      const [next, nextVoice] = await Promise.all([
+      const [next, nextVoice, nextAgy] = await Promise.all([
         rpc.call("get_state", null),
         rpc.call("get_voice_state", null).catch(() => null),
+        rpc.call("antigravity_connect_status", null).catch(() => null),
       ]);
       setState(next);
       if (nextVoice) setVoiceState(nextVoice);
+      if (nextAgy) setAntigravityStatus(nextAgy);
       setLoadError(null);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
@@ -244,6 +257,45 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
     model?: string | null;
   }) => {
     return rpc.call("fetch_openrouter_catalog", stripUndefinedJson(input));
+  };
+
+  const handleRefreshAntigravity = async () => {
+    setAntigravityBusy(true);
+    try {
+      const next = await rpc.call("antigravity_connect_status", null);
+      setAntigravityStatus(next);
+    } finally {
+      setAntigravityBusy(false);
+    }
+  };
+
+  const runAntigravityAction = async (
+    action: () => Promise<AntigravityConnectActionResult>,
+  ): Promise<AntigravityConnectActionResult> => {
+    setAntigravityBusy(true);
+    setAntigravityMessage(null);
+    try {
+      const res = await action();
+      setAntigravityMessage(res.message);
+      if (res.status) setAntigravityStatus(res.status);
+      return res;
+    } finally {
+      setAntigravityBusy(false);
+    }
+  };
+
+  const handleDoctorAntigravity = async () => {
+    setAntigravityBusy(true);
+    setAntigravityMessage(null);
+    try {
+      const report = await rpc.call("antigravity_connect_doctor", null);
+      setAntigravityDoctor(report);
+      setAntigravityStatus(report.status);
+    } catch (err) {
+      setAntigravityMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAntigravityBusy(false);
+    }
   };
 
   const handleSetAppearance = async (
@@ -434,6 +486,17 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         >
           Голосовой ввод
         </button>
+        <button
+          type="button"
+          onClick={() => handleSelectTab("antigravity")}
+          className={`border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+            activeTab === "antigravity"
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Antigravity
+        </button>
       </div>
 
       <div
@@ -485,6 +548,27 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
               onRefreshModels={(id) => handleTestProvider({ id, persistResult: true })}
               onTestVoice={handleTestVoice}
               onOpenProvidersTab={() => handleSelectTab("providers")}
+            />
+          ) : activeTab === "antigravity" ? (
+            <AntigravityTab
+              pluginId={state.pluginId}
+              status={antigravityStatus}
+              doctorReport={antigravityDoctor}
+              busy={antigravityBusy}
+              message={antigravityMessage}
+              onRefresh={handleRefreshAntigravity}
+              onEnable={() =>
+                runAntigravityAction(() => rpc.call("antigravity_connect_enable", null))
+              }
+              onInstall={(force) =>
+                runAntigravityAction(() =>
+                  rpc.call("antigravity_connect_install", force ? { force } : null),
+                )
+              }
+              onDisable={() =>
+                runAntigravityAction(() => rpc.call("antigravity_connect_disable", null))
+              }
+              onDoctor={handleDoctorAntigravity}
             />
           ) : (
             <ProxiesTab

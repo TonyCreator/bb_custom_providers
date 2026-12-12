@@ -28,7 +28,8 @@
         "omniroute": "./icons/omniroute.svg",
         "hcnsec": "./icons/hcnsec.svg",
         "brand-cheapvibecode": "./icons/brand-cheapvibecode.svg",
-        "brand-xingchi": "./icons/brand-xingchi.svg"
+        "brand-xingchi": "./icons/brand-xingchi.svg",
+        "antigravity": "./icons/antigravity.svg"
       }
     },
     "server": "./server.ts",

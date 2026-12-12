@@ -30,7 +30,13 @@ import {
   slugifyDisplayName,
 } from "../shared/secret-utils.ts";
 import type { ProviderRegistryManager } from "./provider-registry.ts";
-import type { rpcContract, VoiceStateView } from "./rpc-contract.ts";
+import type {
+  AntigravityConnectActionResult,
+  AntigravityConnectDoctorResult,
+  AntigravityConnectStatusView,
+  rpcContract,
+  VoiceStateView,
+} from "./rpc-contract.ts";
 import type { PluginStore } from "./store.ts";
 import type { VoiceServiceManager } from "./voice-service.ts";
 
@@ -68,6 +74,13 @@ export interface CreateRpcHandlersDeps {
   registry: ProviderRegistryManager;
   voiceRegistry?: VoiceServiceManager;
   antigravityUsageCli?: (hostId: string) => Promise<string | undefined>;
+  antigravityConnect?: {
+    status: () => Promise<AntigravityConnectStatusView>;
+    enable: () => Promise<AntigravityConnectActionResult>;
+    disable: () => Promise<AntigravityConnectActionResult>;
+    install: (force?: boolean) => Promise<AntigravityConnectActionResult>;
+    doctor: () => Promise<AntigravityConnectDoctorResult>;
+  };
   openAiClient: OpenAiClient;
   testProxyFn?: (input: TestProxyInput) => Promise<TestProxyOutput>;
   fetchOpenRouterCatalogFn?: (params: OpenRouterCatalogParams) => Promise<OpenRouterCatalog>;
@@ -788,6 +801,53 @@ export function createRpcHandlers(
       } catch {
         return { status: "error", message: "Не удалось получить квоты на машине сессии Antigravity." };
       }
+    },
+
+    async antigravity_connect_status() {
+      if (!deps.antigravityConnect) {
+        throw new experimental_PluginRpcRefusal({
+          code: "invalid",
+          message: "Antigravity ACP integration is not configured on this server.",
+        });
+      }
+      return deps.antigravityConnect.status();
+    },
+
+    async antigravity_connect_enable() {
+      if (!deps.antigravityConnect) {
+        return { ok: false, message: "Antigravity ACP integration is not configured on this server." };
+      }
+      const res = await deps.antigravityConnect.enable();
+      if (res.ok) notifyChange("antigravity:enabled", ["state", "antigravity"]);
+      return res;
+    },
+
+    async antigravity_connect_disable() {
+      if (!deps.antigravityConnect) {
+        return { ok: false, message: "Antigravity ACP integration is not configured on this server." };
+      }
+      const res = await deps.antigravityConnect.disable();
+      if (res.ok) notifyChange("antigravity:disabled", ["state", "antigravity"]);
+      return res;
+    },
+
+    async antigravity_connect_install(input) {
+      if (!deps.antigravityConnect) {
+        return { ok: false, message: "Antigravity ACP integration is not configured on this server." };
+      }
+      const res = await deps.antigravityConnect.install(Boolean(input?.force));
+      if (res.ok) notifyChange("antigravity:installed", ["state", "antigravity"]);
+      return res;
+    },
+
+    async antigravity_connect_doctor() {
+      if (!deps.antigravityConnect) {
+        throw new experimental_PluginRpcRefusal({
+          code: "invalid",
+          message: "Antigravity ACP integration is not configured on this server.",
+        });
+      }
+      return deps.antigravityConnect.doctor();
     },
 
     async speed_stats(input) {

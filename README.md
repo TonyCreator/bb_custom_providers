@@ -146,3 +146,12 @@ The icon picker includes original, full-color company SVGs. Brand icons preserve
 - Xingchi API (lamer endpoint): https://api.xingchiapi.com/logo.svg
 
 Existing providers use these logos through the appearance setting. Generic icons remain available.
+
+## Antigravity ACP Connection
+
+Custom Providers also includes cross-platform `acp-antigravity` setup and diagnostics for both Windows and macOS:
+
+- Open **Custom Providers → Antigravity** (or run `bb custom-providers antigravity status|doctor|install|enable|disable`).
+- Auto-discovers `agy` / `agy.exe` and `agy-acp` / `agy-acp.exe` (or downloads `agy-acp` from `shubzkothekar/antigravity-acp` releases into `~/.local/bin`).
+- Wraps the adapter with `shim/acp-normalize.mjs` to group effort-suffixed models dynamically into families with native `Reasoning Effort` (`thought_level`) and auto-continue on print-mode yields.
+- Registers `acp-antigravity` in `provider-acp` (`customAgents`) and `config.json` (`customAcpAgents`) without overwriting BB's native provider when already active unless requested explicitly.

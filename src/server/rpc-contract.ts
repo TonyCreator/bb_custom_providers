@@ -239,6 +239,53 @@ export type FetchOpenRouterCatalogResult = z.infer<
 export type OpenRouterProviderInfoView = z.infer<typeof openRouterProviderInfoSchema>;
 export type OpenRouterModelEndpointView = z.infer<typeof openRouterModelEndpointSchema>;
 
+export const antigravityConnectStatusSchema = z.object({
+  providerId: z.string(),
+  dataDir: z.string(),
+  configPath: z.string(),
+  enabled: z.boolean(),
+  transport: z.string(),
+  agyMissing: z.boolean(),
+  adapterMissing: z.boolean(),
+  adapterPath: z.string().optional(),
+  pickerRegistered: z.boolean().optional(),
+  nativeProviderPresent: z.boolean().optional(),
+  drift: z.string().optional(),
+  agy: z
+    .object({
+      path: z.string(),
+      version: z.string().optional(),
+      authState: z.enum(["ok", "failed", "unknown"]),
+      modelCount: z.number().optional(),
+      error: z.string().optional(),
+    })
+    .optional(),
+});
+
+export type AntigravityConnectStatusView = z.infer<typeof antigravityConnectStatusSchema>;
+
+export const antigravityConnectActionResultSchema = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  status: antigravityConnectStatusSchema.optional(),
+});
+
+export type AntigravityConnectActionResult = z.infer<typeof antigravityConnectActionResultSchema>;
+
+export const antigravityConnectDoctorResultSchema = z.object({
+  status: antigravityConnectStatusSchema,
+  handshake: z
+    .object({
+      ok: z.boolean(),
+      agentName: z.string().optional(),
+      version: z.string().optional(),
+      error: z.string().optional(),
+    })
+    .optional(),
+});
+
+export type AntigravityConnectDoctorResult = z.infer<typeof antigravityConnectDoctorResultSchema>;
+
 export const rpcContract = defineRpcContract({
   get_state: {
     input: z.null(),
@@ -431,6 +478,27 @@ export const rpcContract = defineRpcContract({
   antigravity_usage: {
     input: antigravityUsageInput,
     output: antigravityUsageOutput.nullable(),
+  },
+  antigravity_connect_status: {
+    input: z.null(),
+    output: antigravityConnectStatusSchema,
+    tags: () => ["state", "antigravity"],
+  },
+  antigravity_connect_enable: {
+    input: z.null(),
+    output: antigravityConnectActionResultSchema,
+  },
+  antigravity_connect_disable: {
+    input: z.null(),
+    output: antigravityConnectActionResultSchema,
+  },
+  antigravity_connect_install: {
+    input: z.object({ force: z.boolean().optional() }).nullable().optional(),
+    output: antigravityConnectActionResultSchema,
+  },
+  antigravity_connect_doctor: {
+    input: z.null(),
+    output: antigravityConnectDoctorResultSchema,
   },
   speed_stats: {
     input: z.object({

@@ -1,6 +1,9 @@
 // TypeScript | src/app/types.ts | Type-only RPC contract and UI view aliases for React frontend
 
 import type {
+  AntigravityConnectActionResult,
+  AntigravityConnectDoctorResult,
+  AntigravityConnectStatusView,
   FetchOpenRouterCatalogResult,
   LinkedProviderSummary,
   OpenRouterModelEndpointView,
@@ -37,6 +40,9 @@ import type {
 export type CustomProvidersRpcContract = typeof rpcContract;
 
 export type {
+  AntigravityConnectActionResult,
+  AntigravityConnectDoctorResult,
+  AntigravityConnectStatusView,
   ApiMode,
   ClientProfile,
   ColorPreset,

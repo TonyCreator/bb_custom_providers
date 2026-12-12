@@ -83,6 +83,13 @@ export function SettingsSection() {
           </button>
           <button
             type="button"
+            onClick={() => navigate.toPluginPanel("providers", { subPath: "antigravity" })}
+            className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+          >
+            Antigravity (ACP)
+          </button>
+          <button
+            type="button"
             onClick={() => setExpanded((prev) => !prev)}
             className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
           >
