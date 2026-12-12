@@ -15,15 +15,21 @@ import {
   type ProviderIconName,
 } from "../shared/palette.ts";
 import {
+  DEFAULT_API_MODE,
+  DEFAULT_CLIENT_PROFILE,
   DEFAULT_REQUEST_TIMEOUT_SEC,
   MAX_CACHED_MODELS,
   createDefaultVerificationState,
   createEmptyPluginSecrets,
   createEmptyPluginState,
+  normalizeModelProviderRouting,
   persistedPluginStateSchema,
+  type ApiMode,
+  type ClientProfile,
   type PersistedPluginSecrets,
   type PersistedPluginState,
   type ProviderVerificationState,
+  type ProviderRouting,
   type ProxyLastTest,
   type StoredProviderConfig,
   type StoredProxyConfig,
@@ -50,9 +56,14 @@ export interface CreateProviderParams {
   id: string;
   displayName: string;
   baseUrl: string;
+  apiMode?: ApiMode;
+  clientProfile?: ClientProfile;
   apiKey?: string;
   proxyId?: string | null;
   defaultModel?: string | null;
+  modelProviderRouting?: Record<string, ProviderRouting>;
+  contextWindow?: number | null;
+  discoverModels?: boolean;
   requestTimeoutSec?: number;
   enabled?: boolean;
 }
@@ -60,10 +71,15 @@ export interface CreateProviderParams {
 export interface UpdateProviderParams {
   displayName?: string;
   baseUrl?: string;
+  apiMode?: ApiMode;
+  clientProfile?: ClientProfile;
   apiKey?: string;
   clearApiKey?: boolean;
   proxyId?: string | null;
   defaultModel?: string | null;
+  modelProviderRouting?: Record<string, ProviderRouting>;
+  contextWindow?: number | null;
+  discoverModels?: boolean;
   requestTimeoutSec?: number;
   enabled?: boolean;
   iconName?: ProviderIconName;
@@ -197,8 +213,13 @@ export class PluginStore {
       id: params.id,
       displayName: params.displayName.trim(),
       baseUrl: normalizedBaseUrl,
+      apiMode: params.apiMode ?? DEFAULT_API_MODE,
+      clientProfile: params.clientProfile ?? DEFAULT_CLIENT_PROFILE,
       proxyId: params.proxyId ?? null,
       defaultModel: normalizeOptionalModel(params.defaultModel),
+      modelProviderRouting: normalizeModelProviderRouting(params.modelProviderRouting),
+      contextWindow: params.contextWindow ?? null,
+      discoverModels: params.discoverModels ?? true,
       requestTimeoutSec: params.requestTimeoutSec ?? DEFAULT_REQUEST_TIMEOUT_SEC,
       enabled: params.enabled ?? true,
       iconName: DEFAULT_ICON_NAME,
@@ -245,11 +266,22 @@ export class PluginStore {
       displayName:
         patch.displayName !== undefined ? patch.displayName.trim() : current.displayName,
       baseUrl: patch.baseUrl !== undefined ? normalizeBaseUrl(patch.baseUrl) : current.baseUrl,
+      apiMode: patch.apiMode !== undefined ? patch.apiMode : current.apiMode,
+      clientProfile:
+        patch.clientProfile !== undefined ? patch.clientProfile : current.clientProfile,
       proxyId: patch.proxyId !== undefined ? patch.proxyId : current.proxyId,
       defaultModel:
         patch.defaultModel !== undefined
           ? normalizeOptionalModel(patch.defaultModel)
           : current.defaultModel,
+      modelProviderRouting:
+        patch.modelProviderRouting !== undefined
+          ? normalizeModelProviderRouting(patch.modelProviderRouting)
+          : current.modelProviderRouting,
+      contextWindow:
+        patch.contextWindow !== undefined ? patch.contextWindow : current.contextWindow,
+      discoverModels:
+        patch.discoverModels !== undefined ? patch.discoverModels : current.discoverModels,
       requestTimeoutSec:
         patch.requestTimeoutSec !== undefined
           ? patch.requestTimeoutSec
@@ -506,10 +538,15 @@ export class PluginStore {
       id: provider.id,
       displayName: provider.displayName,
       baseUrl: provider.baseUrl,
+      apiMode: provider.apiMode,
+      clientProfile: provider.clientProfile,
       proxyId: provider.proxyId,
       proxyName: proxy ? proxy.name : null,
       proxyEnabled: proxy ? proxy.enabled : null,
       defaultModel: provider.defaultModel,
+      modelProviderRouting: provider.modelProviderRouting,
+      contextWindow: provider.contextWindow,
+      discoverModels: provider.discoverModels,
       requestTimeoutSec: provider.requestTimeoutSec,
       enabled: provider.enabled,
       iconName: provider.iconName,

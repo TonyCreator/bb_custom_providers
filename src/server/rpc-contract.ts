@@ -5,10 +5,14 @@ import { z } from "zod";
 import {
   MAX_REQUEST_TIMEOUT_SEC,
   MIN_REQUEST_TIMEOUT_SEC,
+  apiModeSchema,
   baseUrlSchema,
+  clientProfileSchema,
   colorPresetIdSchema,
+  contextWindowSchema,
   displayNameSchema,
   iconTintSchema,
+  modelProviderRoutingSchema,
   providerIconNameSchema,
   providerIdSchema,
   providerVerificationStateSchema,
@@ -28,10 +32,15 @@ export const providerViewSchema = z.object({
   id: providerIdSchema,
   displayName: z.string(),
   baseUrl: z.string(),
+  apiMode: apiModeSchema,
+  clientProfile: clientProfileSchema,
   proxyId: z.string().nullable(),
   proxyName: z.string().nullable(),
   proxyEnabled: z.boolean().nullable(),
   defaultModel: z.string().nullable(),
+  modelProviderRouting: modelProviderRoutingSchema,
+  contextWindow: z.number().int().nullable(),
+  discoverModels: z.boolean(),
   requestTimeoutSec: z.number().int(),
   enabled: z.boolean(),
   iconName: providerIconNameSchema,
@@ -123,9 +132,14 @@ export const rpcContract = defineRpcContract({
       displayName: displayNameSchema,
       id: providerIdSchema.optional(),
       baseUrl: baseUrlSchema,
+      apiMode: apiModeSchema.optional(),
+      clientProfile: clientProfileSchema.optional(),
       apiKey: z.string().optional(),
       proxyId: proxyIdSchema.nullable().optional(),
       defaultModel: z.string().trim().max(200).nullable().optional(),
+      modelProviderRouting: modelProviderRoutingSchema.optional(),
+      contextWindow: contextWindowSchema.nullable().optional(),
+      discoverModels: z.boolean().optional(),
       requestTimeoutSec: z
         .number()
         .int()
@@ -143,10 +157,15 @@ export const rpcContract = defineRpcContract({
       id: providerIdSchema,
       displayName: displayNameSchema.optional(),
       baseUrl: baseUrlSchema.optional(),
+      apiMode: apiModeSchema.optional(),
+      clientProfile: clientProfileSchema.optional(),
       apiKey: z.string().optional(),
       clearApiKey: z.boolean().optional(),
       proxyId: proxyIdSchema.nullable().optional(),
       defaultModel: z.string().trim().max(200).nullable().optional(),
+      modelProviderRouting: modelProviderRoutingSchema.optional(),
+      contextWindow: contextWindowSchema.nullable().optional(),
+      discoverModels: z.boolean().optional(),
       requestTimeoutSec: z
         .number()
         .int()
@@ -182,9 +201,13 @@ export const rpcContract = defineRpcContract({
     input: z.object({
       id: providerIdSchema.optional(),
       baseUrl: baseUrlSchema.optional(),
+      apiMode: apiModeSchema.optional(),
+      clientProfile: clientProfileSchema.optional(),
       apiKey: z.string().optional(),
       clearApiKey: z.boolean().optional(),
       proxyId: proxyIdSchema.nullable().optional(),
+      defaultModel: z.string().trim().max(200).nullable().optional(),
+      discoverModels: z.boolean().optional(),
       requestTimeoutSec: z
         .number()
         .int()

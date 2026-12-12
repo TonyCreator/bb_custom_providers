@@ -5,6 +5,7 @@ import type {
   PluginProviderDeclaration,
   PluginProviderFallbackModel,
 } from "@get-bb/plugin-sdk";
+import { requestMetricsSchema } from "../shared/request-metrics.ts";
 import { resolveEffectiveIconTint } from "../shared/palette.ts";
 import type { StoredProviderConfig } from "../shared/schemas.ts";
 
@@ -42,7 +43,7 @@ export function buildProviderDeclaration(
       expiredHint: `API key for "${provider.displayName}" was rejected (401/403). Update it in Custom Providers.`,
       installUrl: provider.baseUrl,
       planModeCopy: `${provider.displayName} will plan without modifying files or running mutating commands.`,
-      iconTint,
+      ...(provider.iconName.startsWith("brand-") ? {} : { iconTint }),
     },
     experimental_bridgeOptions: {
       providerId: provider.id,
@@ -70,6 +71,7 @@ export function buildProviderDeclaration(
     ],
     composerActions: ["plan"],
     completedTurnDisplay: "collapse",
+    extensionKinds: { "request-metrics": { state: requestMetricsSchema } },
     models: {
       scope: "host",
       fallback: fallbackModels,

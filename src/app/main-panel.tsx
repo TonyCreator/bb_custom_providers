@@ -13,6 +13,8 @@ import { ProvidersTab } from "./providers-tab.tsx";
 import { ProxiesTab } from "./proxies-tab.tsx";
 import { stripUndefinedJson } from "./rpc-utils.ts";
 import type {
+  ApiMode,
+  ClientProfile,
   ColorPresetId,
   CustomProvidersRpcContract,
   PluginStateResponse,
@@ -88,9 +90,14 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         id: data.id,
         displayName: data.displayName,
         baseUrl: data.baseUrl,
+        apiMode: data.apiMode,
+        clientProfile: data.clientProfile,
         apiKey: data.apiKey,
         proxyId: data.proxyId,
         defaultModel: data.defaultModel,
+        modelProviderRouting: data.modelProviderRouting,
+        contextWindow: data.contextWindow,
+        discoverModels: data.discoverModels,
         requestTimeoutSec: data.requestTimeoutSec,
         enabled: data.enabled,
       }),
@@ -105,10 +112,15 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         id,
         displayName: data.displayName,
         baseUrl: data.baseUrl,
+        apiMode: data.apiMode,
+        clientProfile: data.clientProfile,
         apiKey: data.apiKey,
         clearApiKey: data.clearApiKey,
         proxyId: data.proxyId,
         defaultModel: data.defaultModel,
+        modelProviderRouting: data.modelProviderRouting,
+        contextWindow: data.contextWindow,
+        discoverModels: data.discoverModels,
         requestTimeoutSec: data.requestTimeoutSec,
         enabled: data.enabled,
       }),
@@ -129,9 +141,13 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
   const handleTestProvider = async (input: {
     id?: string;
     baseUrl?: string;
+    apiMode?: ApiMode;
+    clientProfile?: ClientProfile;
     apiKey?: string;
     clearApiKey?: boolean;
     proxyId?: string | null;
+    defaultModel?: string | null;
+    discoverModels?: boolean;
     requestTimeoutSec?: number;
     persistResult?: boolean;
   }) => {

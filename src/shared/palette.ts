@@ -9,6 +9,8 @@ export const ICON_NAMES = [
   "terminal",
   "layers",
   "orbit",
+  "brand-cheapvibecode",
+  "brand-xingchi",
 ] as const;
 
 export type ProviderIconName = (typeof ICON_NAMES)[number];

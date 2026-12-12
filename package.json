@@ -22,7 +22,9 @@
         "cube": "./icons/cube.svg",
         "terminal": "./icons/terminal.svg",
         "layers": "./icons/layers.svg",
-        "orbit": "./icons/orbit.svg"
+        "orbit": "./icons/orbit.svg",
+        "brand-cheapvibecode": "./icons/brand-cheapvibecode.svg",
+        "brand-xingchi": "./icons/brand-xingchi.svg"
       }
     },
     "server": "./server.ts",

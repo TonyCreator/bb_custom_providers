@@ -6,6 +6,8 @@ import { IconPicker } from "./components/icon-picker.tsx";
 import { ProviderCard } from "./components/provider-card.tsx";
 import { ProviderForm, type ProviderFormSubmitData } from "./components/provider-form.tsx";
 import type {
+  ApiMode,
+  ClientProfile,
   ColorPreset,
   ColorPresetId,
   ProviderIconName,
@@ -27,9 +29,13 @@ export interface ProvidersTabProps {
   onTestProvider: (input: {
     id?: string;
     baseUrl?: string;
+    apiMode?: ApiMode;
+    clientProfile?: ClientProfile;
     apiKey?: string;
     clearApiKey?: boolean;
     proxyId?: string | null;
+    defaultModel?: string | null;
+    discoverModels?: boolean;
     requestTimeoutSec?: number;
     persistResult?: boolean;
   }) => Promise<TestProviderResult>;

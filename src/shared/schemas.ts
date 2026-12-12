@@ -21,6 +21,50 @@ export const DEFAULT_REQUEST_TIMEOUT_SEC = 120;
 export const MIN_REQUEST_TIMEOUT_SEC = 5;
 export const MAX_REQUEST_TIMEOUT_SEC = 600;
 export const MAX_CACHED_MODELS = 200;
+export const MAX_MODEL_ROUTINGS = 100;
+export const MAX_PROVIDER_ORDER = 10;
+export const MIN_CONTEXT_WINDOW = 1024;
+export const MAX_CONTEXT_WINDOW = 10_000_000;
+
+export const API_MODES = [
+  "auto",
+  "chat-completions",
+  "responses",
+  "anthropic-messages",
+] as const;
+
+export type ApiMode = (typeof API_MODES)[number];
+export const DEFAULT_API_MODE: ApiMode = "chat-completions";
+export const apiModeSchema = z.enum(API_MODES);
+
+// Client profiles impersonate a known CLI client so endpoints that only allow
+// approved coding agents (Codex, Claude Code, ...) accept the request.
+export const CLIENT_PROFILES = ["generic", "codex", "opencode"] as const;
+
+export type ClientProfile = (typeof CLIENT_PROFILES)[number];
+export const DEFAULT_CLIENT_PROFILE: ClientProfile = "generic";
+export const clientProfileSchema = z.enum(CLIENT_PROFILES);
+
+// OpenRouter accepts a per-request `provider` object. It pins a model to
+// concrete upstream providers: preferred order and whether OpenRouter may fall
+// back to other providers. The map key is a model id. The key "*" matches every
+// model of the provider.
+export const providerRoutingSchema = z.object({
+  order: z.array(z.string().trim().min(1).max(64)).max(MAX_PROVIDER_ORDER),
+  allowFallbacks: z.boolean().default(true),
+});
+
+export type ProviderRouting = z.infer<typeof providerRoutingSchema>;
+
+export const modelProviderRoutingSchema = z
+  .record(z.string().trim().min(1).max(200), providerRoutingSchema)
+  .default({});
+
+export const contextWindowSchema = z
+  .number()
+  .int()
+  .min(MIN_CONTEXT_WINDOW, `Context window must be at least ${MIN_CONTEXT_WINDOW} tokens.`)
+  .max(MAX_CONTEXT_WINDOW, `Context window must be at most ${MAX_CONTEXT_WINDOW} tokens.`);
 
 export const providerIdSchema = z
   .string()
@@ -98,8 +142,13 @@ export const storedProviderConfigSchema = z.object({
   id: providerIdSchema,
   displayName: displayNameSchema,
   baseUrl: baseUrlSchema,
+  apiMode: apiModeSchema.default(DEFAULT_API_MODE),
+  clientProfile: clientProfileSchema.default(DEFAULT_CLIENT_PROFILE),
   proxyId: proxyIdSchema.nullable(),
   defaultModel: z.string().trim().min(1).max(200).nullable(),
+  modelProviderRouting: modelProviderRoutingSchema,
+  contextWindow: contextWindowSchema.nullable().default(null),
+  discoverModels: z.boolean().default(true),
   requestTimeoutSec: z
     .number()
     .int()
@@ -117,8 +166,13 @@ export interface StoredProviderConfig {
   id: string;
   displayName: string;
   baseUrl: string;
+  apiMode: ApiMode;
+  clientProfile: ClientProfile;
   proxyId: string | null;
   defaultModel: string | null;
+  modelProviderRouting: Record<string, ProviderRouting>;
+  contextWindow: number | null;
+  discoverModels: boolean;
   requestTimeoutSec: number;
   enabled: boolean;
   iconName: ProviderIconName;
@@ -223,3 +277,66 @@ export function createEmptyPluginSecrets(): PersistedPluginSecrets {
 }
 
 export const DEFAULT_PROVIDER_ICON = DEFAULT_ICON_NAME;
+
+const MODEL_ROUTING_WILDCARD = "*";
+
+export function normalizeModelRoutingKey(modelId: string): string {
+  return modelId.trim().slice(0, 200);
+}
+
+export function normalizeProviderRouting(input: ProviderRouting | null | undefined): ProviderRouting | null {
+  if (!input) return null;
+  const order: string[] = [];
+  for (const raw of input.order) {
+    const slug = raw.trim().toLowerCase();
+    if (slug.length === 0) continue;
+    if (order.includes(slug)) continue;
+    order.push(slug);
+    if (order.length >= MAX_PROVIDER_ORDER) break;
+  }
+  if (order.length === 0) return null;
+  return { order, allowFallbacks: input.allowFallbacks !== false };
+}
+
+export function normalizeModelProviderRouting(
+  input: Record<string, ProviderRouting> | null | undefined,
+): Record<string, ProviderRouting> {
+  const out: Record<string, ProviderRouting> = {};
+  if (!input) return out;
+  for (const [rawModel, rawRouting] of Object.entries(input)) {
+    const model = normalizeModelRoutingKey(rawModel);
+    if (model.length === 0) continue;
+    const parsed = providerRoutingSchema.safeParse(rawRouting);
+    if (!parsed.success) continue;
+    const routing = normalizeProviderRouting(parsed.data);
+    if (!routing) continue;
+    out[model] = routing;
+    if (Object.keys(out).length >= MAX_MODEL_ROUTINGS) break;
+  }
+  return out;
+}
+
+export function isOpenRouterProvider(provider: {
+  readonly baseUrl: string;
+  readonly displayName?: string;
+}): boolean {
+  return (
+    /openrouter/i.test(provider.baseUrl) ||
+    (typeof provider.displayName === "string" && /openrouter/i.test(provider.displayName))
+  );
+}
+
+/**
+ * Routing for a model. Returns null when the provider is not OpenRouter or the
+ * model has no route. An exact model match wins over the "*" wildcard.
+ */
+export function resolveModelProviderRouting(
+  provider: StoredProviderConfig,
+  modelId: string,
+): ProviderRouting | null {
+  if (!isOpenRouterProvider(provider)) return null;
+  const routes = provider.modelProviderRouting ?? {};
+  const direct = routes[modelId.trim()];
+  if (direct) return direct;
+  return routes[MODEL_ROUTING_WILDCARD] ?? null;
+}
