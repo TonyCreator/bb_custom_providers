@@ -40,6 +40,7 @@ import type {
 } from "./rpc-contract.ts";
 import type { PluginStore } from "./store.ts";
 import type { VoiceServiceManager } from "./voice-service.ts";
+import { titleServiceId, type TitleServiceManager } from "./title-service.ts";
 
 function buildSyntheticProbeWavFile(): File {
   const sampleRate = 16000;
@@ -69,11 +70,39 @@ function decodeAudioBase64(raw: string): Buffer {
   return Buffer.from(payload.trim(), "base64");
 }
 
+/**
+ * Points the BB "thread-title" AI task at this provider when the user still
+ * keeps the default "automatic" choice and nothing else answers titles.
+ */
+async function selectTitleServiceIfAutomatic(
+  bb: BbPluginApi,
+  provider: { id: string; enabled: boolean; titleModel?: string | null } | null,
+): Promise<void> {
+  if (!provider || !provider.enabled || !provider.titleModel) return;
+  try {
+    const state = await bb.sdk.system.aiServices();
+    if (state.selections["thread-title"].mode !== "automatic") return;
+    await bb.sdk.system.setAiServiceSelection({
+      task: "thread-title",
+      selection: {
+        mode: "service",
+        pluginId: bb.pluginId,
+        serviceId: titleServiceId(provider.id),
+      },
+    });
+  } catch (err) {
+    bb.log.warn(
+      `Could not select the title AI service for "${provider.id}": ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
 export interface CreateRpcHandlersDeps {
   bb: BbPluginApi;
   store: PluginStore;
   registry: ProviderRegistryManager;
   voiceRegistry?: VoiceServiceManager;
+  titleRegistry?: TitleServiceManager;
   antigravityUsageCli?: (hostId: string) => Promise<string | undefined>;
   antigravityConnect?: {
     status: () => Promise<AntigravityConnectStatusView>;
@@ -94,7 +123,7 @@ export interface CreateRpcHandlersDeps {
 export function createRpcHandlers(
   deps: CreateRpcHandlersDeps,
 ): PluginRpcHandlers<typeof rpcContract> {
-  const { bb, store, registry, voiceRegistry, openAiClient } = deps;
+  const { bb, store, registry, voiceRegistry, titleRegistry, openAiClient } = deps;
   const runTestProxy = deps.testProxyFn ?? testProxy;
   const runFetchOpenRouterCatalog = deps.fetchOpenRouterCatalogFn ?? fetchOpenRouterCatalog;
 
@@ -190,12 +219,14 @@ export function createRpcHandlers(
         voiceFallbackModels: input.voiceFallbackModels,
         voiceLanguage: input.voiceLanguage,
         voicePrompt: input.voicePrompt,
+        titleModel: input.titleModel,
         openRouterRouting: input.openRouterRouting,
       });
 
       try {
         registry.syncProvider(created, { throwOnError: true });
         voiceRegistry?.syncProvider(created);
+        titleRegistry?.syncProvider(created);
       } catch (err) {
         await store.rollbackProvider(created.id);
         throw new experimental_PluginRpcRefusal({
@@ -207,6 +238,7 @@ export function createRpcHandlers(
         });
       }
 
+      await selectTitleServiceIfAutomatic(bb, created);
       notifyChange("provider:created", ["state", "providers"], { providerId: created.id });
       return {
         provider: store.toProviderView(created, registry.getRegistrationError(created.id)),
@@ -248,6 +280,7 @@ export function createRpcHandlers(
         voiceFallbackModels: input.voiceFallbackModels,
         voiceLanguage: input.voiceLanguage,
         voicePrompt: input.voicePrompt,
+        titleModel: input.titleModel,
         openRouterRouting: input.openRouterRouting,
         iconName: input.iconName,
         iconColorId: input.iconColorId,
@@ -262,6 +295,8 @@ export function createRpcHandlers(
 
       registry.syncProvider(updated, { throwOnError: false });
       voiceRegistry?.syncProvider(updated);
+      titleRegistry?.syncProvider(updated);
+      await selectTitleServiceIfAutomatic(bb, updated);
       notifyChange("provider:updated", ["state", "providers", "proxies", "voice"], {
         providerId: updated.id,
       });
@@ -281,6 +316,7 @@ export function createRpcHandlers(
 
       registry.syncProvider(updated, { throwOnError: false });
       voiceRegistry?.syncProvider(updated);
+      titleRegistry?.syncProvider(updated);
       notifyChange("provider:toggled", ["state", "providers"], { providerId: updated.id });
       return {
         provider: store.toProviderView(updated, registry.getRegistrationError(updated.id)),
@@ -297,6 +333,7 @@ export function createRpcHandlers(
       }
 
       voiceRegistry?.disposeProvider(input.id);
+      titleRegistry?.disposeProvider(input.id);
       registry.disposeProvider(input.id);
       await store.deleteProvider(input.id);
       notifyChange("provider:deleted", ["state", "providers", "proxies"], {
@@ -426,6 +463,7 @@ export function createRpcHandlers(
           if (updated) {
             registry.syncProvider(updated, { throwOnError: false });
             voiceRegistry?.syncProvider(updated);
+            titleRegistry?.syncProvider(updated);
             notifyChange("provider:tested", ["state", "providers"], {
               providerId: updated.id,
             });
@@ -585,6 +623,7 @@ export function createRpcHandlers(
         if (provider && provider.enabled) {
           registry.syncProvider(provider, { throwOnError: false });
           voiceRegistry?.syncProvider(provider);
+          titleRegistry?.syncProvider(provider);
         }
       }
 
@@ -629,6 +668,7 @@ export function createRpcHandlers(
         if (provider && provider.enabled) {
           registry.syncProvider(provider, { throwOnError: false });
           voiceRegistry?.syncProvider(provider);
+          titleRegistry?.syncProvider(provider);
         }
       }
 
@@ -999,6 +1039,7 @@ export function createRpcHandlers(
           }
           registry.syncProvider(updatedProvider, { throwOnError: false });
           voiceRegistry?.syncProvider(updatedProvider);
+          titleRegistry?.syncProvider(updatedProvider);
         }
 
         if (input.mode === "service") {

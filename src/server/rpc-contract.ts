@@ -58,6 +58,7 @@ export const providerViewSchema = z.object({
   voiceFallbackModels: voiceFallbackModelsSchema,
   voiceLanguage: voiceLanguageInputSchema,
   voicePrompt: z.string().trim().nullable(),
+  titleModel: z.string().trim().nullable(),
   openRouterRouting: openRouterRoutingSchema,
   apiKeySet: z.boolean(),
   apiKeyHint: z.string().nullable(),
@@ -346,6 +347,7 @@ export const rpcContract = defineRpcContract({
       voiceFallbackModels: voiceFallbackModelsSchema.optional(),
       voiceLanguage: voiceLanguageInputSchema.optional(),
       voicePrompt: z.string().trim().max(1000).nullable().optional(),
+      titleModel: z.string().trim().max(200).nullable().optional(),
       openRouterRouting: openRouterRoutingInputSchema.optional(),
     }),
     output: z.object({
@@ -380,6 +382,7 @@ export const rpcContract = defineRpcContract({
       voiceFallbackModels: voiceFallbackModelsSchema.optional(),
       voiceLanguage: voiceLanguageInputSchema.optional(),
       voicePrompt: z.string().trim().max(1000).nullable().optional(),
+      titleModel: z.string().trim().max(200).nullable().optional(),
       openRouterRouting: openRouterRoutingInputSchema.optional(),
     }),
     output: z.object({

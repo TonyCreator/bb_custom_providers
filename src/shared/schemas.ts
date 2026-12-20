@@ -259,6 +259,8 @@ export const storedProviderConfigSchema = z.object({
   voiceLanguage: voiceLanguageSchema.default(DEFAULT_VOICE_LANGUAGE),
   // Optional terminology hint / extra instruction for STT prompts.
   voicePrompt: z.string().trim().min(1).max(1000).nullable().default(null),
+  // Optional model ID used for BB thread titles and commit messages.
+  titleModel: z.string().trim().min(1).max(200).nullable().default(null),
   // OpenRouter provider routing sent as the `provider` request field.
   openRouterRouting: openRouterRoutingSchema.default(createDefaultOpenRouterRouting()),
   verification: providerVerificationStateSchema,
@@ -287,6 +289,7 @@ export interface StoredProviderConfig {
   voiceFallbackModels?: string[];
   voiceLanguage?: VoiceLanguage;
   voicePrompt?: string | null;
+  titleModel?: string | null;
   openRouterRouting?: OpenRouterRouting;
   verification: ProviderVerificationState;
   createdAt: string;

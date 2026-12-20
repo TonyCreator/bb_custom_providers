@@ -26,6 +26,7 @@ import { rpcContract } from "./src/server/rpc-contract.ts";
 import { startSpeedStatsWatcher } from "./src/server/speed-watcher.ts";
 import { PluginStore } from "./src/server/store.ts";
 import { VoiceServiceManager } from "./src/server/voice-service.ts";
+import { TitleServiceManager } from "./src/server/title-service.ts";
 
 export { rpcContract };
 
@@ -184,6 +185,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   const registry = new ProviderRegistryManager(bb);
   const openAiClient = createFetchOpenAiClient();
   const voiceRegistry = new VoiceServiceManager(bb, store, openAiClient);
+  const titleRegistry = new TitleServiceManager(bb, store, openAiClient);
 
   const getAntigravityOptions = async (): Promise<AntigravityConnectOptions> => {
     const current = await settings.get();
@@ -303,6 +305,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     store,
     registry,
     voiceRegistry,
+    titleRegistry,
     openAiClient,
     antigravityUsageCli: async (hostId) => {
       const values = await settings.get();
@@ -324,6 +327,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.rpc.register(rpcContract, handlers);
   registry.reconcileAll(store.getProviders());
   voiceRegistry.reconcileAll(store.getProviders());
+  titleRegistry.reconcileAll(store.getProviders());
 
   if (typeof bb.cli?.register === "function") {
     bb.cli.register(
@@ -454,6 +458,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.onDispose(() => {
     speedWatcher.dispose();
     voiceRegistry.disposeAll();
+    titleRegistry.disposeAll();
     registry.disposeAll();
   });
 }

@@ -208,6 +208,7 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         voiceFallbackModels: data.voiceFallbackModels,
         voiceLanguage: data.voiceLanguage,
         voicePrompt: data.voicePrompt,
+        titleModel: data.titleModel,
         openRouterRouting: data.openRouterRouting,
       }),
     );
@@ -237,6 +238,7 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         voiceFallbackModels: data.voiceFallbackModels,
         voiceLanguage: data.voiceLanguage,
         voicePrompt: data.voicePrompt,
+        titleModel: data.titleModel,
         openRouterRouting: data.openRouterRouting,
       }),
     );

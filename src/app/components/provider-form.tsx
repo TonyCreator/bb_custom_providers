@@ -50,6 +50,7 @@ export interface ProviderFormSubmitData {
   voiceFallbackModels: string[];
   voiceLanguage: VoiceLanguage;
   voicePrompt: string | null;
+  titleModel: string | null;
   openRouterRouting: OpenRouterRouting;
 }
 
@@ -233,6 +234,7 @@ export function ProviderForm({
     initial?.voiceLanguage ?? "ru",
   );
   const [voicePrompt, setVoicePrompt] = useState(initial?.voicePrompt ?? "");
+  const [titleModel, setTitleModel] = useState(initial?.titleModel ?? "");
   const [routingRows, setRoutingRows] = useState<RoutingRow[]>(() =>
     routingToRows(initial?.modelProviderRouting),
   );
@@ -366,6 +368,7 @@ export function ProviderForm({
           .slice(0, 10),
         voiceLanguage,
         voicePrompt: voicePrompt.trim() || null,
+        titleModel: titleModel.trim() || null,
         openRouterRouting,
       });
     } catch (err) {
@@ -385,6 +388,8 @@ export function ProviderForm({
   const voiceSummary = voiceModel.trim()
     ? `${voiceModel.trim()} · ${voiceLanguage.toUpperCase()}`
     : "не настроено";
+
+  const titleSummary = titleModel.trim() ? titleModel.trim() : "не настроено";
 
   const openRouterSummary = (() => {
     if (openRouterRouting.mode === "only" && openRouterRouting.order.length > 0) {
@@ -821,6 +826,24 @@ export function ProviderForm({
                 onChange={setVoicePrompt}
                 placeholder="OmniRoute, BB, TypeScript"
                 className="min-w-0 sm:col-span-2"
+              />
+            </div>
+          </CollapsibleSection>
+
+          <CollapsibleSection
+            title="Заголовки тредов и коммитов (LLM)"
+            summary={titleSummary}
+          >
+            <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
+              <FieldInput
+                label="Модель для заголовков и коммитов (необязательно)"
+                list="custom-provider-models-list"
+                value={titleModel}
+                onChange={setTitleModel}
+                placeholder="Например, deepseek-v4.1-flash"
+                className="min-w-0 sm:col-span-2"
+                mono
+                hint="Регистрирует провайдер в Settings → AI services для заголовков тредов и сообщений коммитов."
               />
             </div>
           </CollapsibleSection>

@@ -158,6 +158,12 @@ export function ProviderCard({
                 </span>
               )}
 
+              {provider.titleModel && (
+                <span className="rounded-md bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] text-sky-700 dark:text-sky-300">
+                  Заголовки: {provider.titleModel}
+                </span>
+              )}
+
               {Object.keys(provider.modelProviderRouting ?? {}).length > 0 && (
                 <span className="rounded-md bg-violet-500/15 px-2 py-0.5 text-violet-700 dark:text-violet-300">
                   Маршрутов: {Object.keys(provider.modelProviderRouting).length}

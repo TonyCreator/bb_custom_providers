@@ -78,6 +78,7 @@ export interface CreateProviderParams {
   voiceFallbackModels?: readonly string[];
   voiceLanguage?: VoiceLanguage;
   voicePrompt?: string | null;
+  titleModel?: string | null;
   openRouterRouting?: OpenRouterRoutingInput;
 }
 
@@ -103,6 +104,7 @@ export interface UpdateProviderParams {
   voiceFallbackModels?: readonly string[];
   voiceLanguage?: VoiceLanguage;
   voicePrompt?: string | null;
+  titleModel?: string | null;
   openRouterRouting?: OpenRouterRoutingInput;
 }
 
@@ -298,6 +300,7 @@ export class PluginStore {
       voiceFallbackModels: normalizeVoiceFallbackModels(params.voiceFallbackModels),
       voiceLanguage: params.voiceLanguage ?? DEFAULT_VOICE_LANGUAGE,
       voicePrompt: normalizeOptionalPrompt(params.voicePrompt),
+      titleModel: normalizeOptionalModel(params.titleModel),
       openRouterRouting: normalizeOpenRouterRouting(params.openRouterRouting),
       enabled: params.enabled ?? true,
       iconName: brand?.id ?? DEFAULT_ICON_NAME,
@@ -415,6 +418,10 @@ export class PluginStore {
         patch.voicePrompt !== undefined
           ? normalizeOptionalPrompt(patch.voicePrompt)
           : current.voicePrompt,
+      titleModel:
+        patch.titleModel !== undefined
+          ? normalizeOptionalModel(patch.titleModel)
+          : current.titleModel,
       openRouterRouting:
         patch.openRouterRouting !== undefined
           ? normalizeOpenRouterRouting({
@@ -716,6 +723,7 @@ export class PluginStore {
       voiceFallbackModels: [...(provider.voiceFallbackModels ?? [])],
       voiceLanguage: provider.voiceLanguage ?? DEFAULT_VOICE_LANGUAGE,
       voicePrompt: provider.voicePrompt ?? null,
+      titleModel: provider.titleModel ?? null,
       openRouterRouting: normalizeOpenRouterRouting(provider.openRouterRouting),
       apiKeySet: apiKey !== null,
       apiKeyHint: maskApiKey(apiKey),
