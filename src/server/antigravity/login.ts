@@ -22,7 +22,7 @@ const AUTH_URL_RE = /https:\/\/accounts\.google\.com\/[^\s"'<>\x1b]+/;
 
 export function extractAuthUrl(text: string): string | null {
   const match = text.match(AUTH_URL_RE);
-  return match ? match[0] : null;
+  return match ? match[0].replace(/[).,;]+$/u, "") : null;
 }
 
 export function cancelAntigravityLogin(sessionId: string): boolean {

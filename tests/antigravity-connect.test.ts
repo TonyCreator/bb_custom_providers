@@ -208,8 +208,22 @@ esac\n`, { mode: 0o755 });
   const url = "https://accounts.google.com/o/oauth2/auth?client_id=test&state=abc";
   it("extracts the Google login URL only", () => {
     assert.equal(extractAuthUrl(`Open:\n${url}\x1b[0m\nEnter code:`), url);
+    assert.equal(extractAuthUrl(`(${url})`), url);
+    assert.equal(extractAuthUrl(`${url}.`), url);
+    assert.equal(extractAuthUrl(`${url}),`), url);
     assert.equal(extractAuthUrl("https://accounts.google.com.example.test/login"), null);
     assert.equal(extractAuthUrl("No link yet"), null);
+  });
+
+  it("reports malformed provider-acp customAgents as drift", async () => {
+    const registry = makeFakeRegistry("{bad");
+    const status = await readAntigravityStatus(options, os.tmpdir(), {
+      probeAuth: false,
+      registry,
+    });
+    assert.equal(status.enabled, false);
+    assert.equal(status.pickerRegistered, false);
+    assert.match(status.drift ?? "", /not valid JSON/i);
   });
 
   it("runs one login, sends the code on stdin, and cancels pending sign-in",
@@ -230,7 +244,11 @@ echo "$code" >&2
       assert.equal(first.authUrl, url);
       const second = await startAntigravityLogin(cli);
       assert.equal(cancelAntigravityLogin(first.sessionId), false);
+      const multiline = await completeAntigravityLogin(second.sessionId, "line1\nline2");
+      assert.equal(multiline.ok, false);
+      assert.match(multiline.message, /одной строкой/);
       assert.equal((await completeAntigravityLogin(second.sessionId, "example")).ok, true);
+      assert.equal((await completeAntigravityLogin(second.sessionId, "example")).ok, false);
       const third = await startAntigravityLogin(cli);
       const failure = await completeAntigravityLogin(third.sessionId, "rejected-code");
       assert.equal(failure.ok, false);

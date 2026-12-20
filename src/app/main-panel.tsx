@@ -329,7 +329,7 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
     if (!login) return;
     return runAntigravityAction(async () => {
       const result = await rpc.call("antigravity_login_complete", { sessionId: login.sessionId, code });
-      setLogin(null);
+      if (result.ok) setLogin(null);
       return result;
     });
   };

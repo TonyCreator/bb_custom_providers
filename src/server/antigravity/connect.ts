@@ -207,8 +207,9 @@ export async function readAntigravityStatus(
         status.entry = raw as CustomAcpAgent;
       }
       if (drift.length > 0) status.drift = drift.join("; ");
-    } catch {
+    } catch (error) {
       status.pickerRegistered = false;
+      status.drift = error instanceof Error ? error.message : String(error);
     }
   }
 
