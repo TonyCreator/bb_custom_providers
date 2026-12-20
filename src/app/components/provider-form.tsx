@@ -217,7 +217,7 @@ export function ProviderForm({
   );
   const [discoverModels, setDiscoverModels] = useState(initial?.discoverModels ?? true);
   const [requestTimeoutSec, setRequestTimeoutSec] = useState(
-    String(initial?.requestTimeoutSec ?? 120),
+    String(initial?.requestTimeoutSec ?? 600),
   );
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
   const [tokenBudget, setTokenBudget] = useState(
@@ -264,7 +264,7 @@ export function ProviderForm({
     }
     setTesting(true);
     try {
-      const timeoutNum = Math.max(5, Math.min(600, Number(requestTimeoutSec) || 120));
+      const timeoutNum = Math.max(5, Math.min(600, Number(requestTimeoutSec) || 600));
       const res = await onTestDraft({
         id: mode === "edit" ? initial?.id : undefined,
         baseUrl: baseUrl.trim(),
@@ -375,7 +375,7 @@ export function ProviderForm({
 
   const fallbackSummary = [
     defaultModel.trim() || "без fallback",
-    `${requestTimeoutSec || "120"} с`,
+    `${requestTimeoutSec || "600"} с`,
     contextInput.trim() ? `ctx ${contextInput.trim()}` : null,
     tokenBudget.trim() ? `лимит ${tokenBudget.trim()}` : null,
   ]
@@ -837,7 +837,7 @@ export function ProviderForm({
                 discoveredModels={discoveredModels}
                 onChange={setOpenRouterRouting}
                 onFetchCatalog={(probeModel) => {
-                  const timeoutNum = Math.max(5, Math.min(600, Number(requestTimeoutSec) || 120));
+                  const timeoutNum = Math.max(5, Math.min(600, Number(requestTimeoutSec) || 600));
                   return onFetchOpenRouterCatalog({
                     id: mode === "edit" ? initial?.id : undefined,
                     baseUrl: baseUrl.trim(),

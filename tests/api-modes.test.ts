@@ -387,7 +387,12 @@ describe("API modes, contextWindow, and discoverModels", () => {
       assert.equal(turnRes.error, undefined);
       await client.waitForTurnCompleted();
 
-      assert.deepEqual(seenPaths, ["POST /v1/chat/completions", "POST /v1/responses"]);
+      // The first request of a session also asks /models for the model context size.
+      assert.deepEqual(seenPaths, [
+        "GET /v1/models",
+        "POST /v1/chat/completions",
+        "POST /v1/responses",
+      ]);
       assert.ok(JSON.stringify(client.messages).includes("Auto-detected Responses"));
     } finally {
       client.bridge.dispose();

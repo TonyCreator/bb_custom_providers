@@ -30,6 +30,10 @@ export interface OpenAiModelInfo {
   id: string;
   ownedBy?: string;
   contextWindow?: number;
+  /** Reasoning effort names advertised by the provider for this model. */
+  reasoningEfforts?: string[];
+  /** Default reasoning effort advertised by the provider for this model. */
+  defaultReasoningEffort?: string;
 }
 
 export interface OpenAiToolCall {
@@ -255,36 +259,92 @@ function extractContextWindow(record: Record<string, unknown>): number | undefin
   return undefined;
 }
 
-function parseModelsPayload(payload: unknown): OpenAiModelInfo[] {
-  let rawList: unknown[] = [];
-  if (Array.isArray(payload)) {
-    rawList = payload;
-  } else {
-    const rec = asRecord(payload);
-    if (rec) {
-      if (Array.isArray(rec.data)) {
-        rawList = rec.data;
-      } else if (Array.isArray(rec.models)) {
-        rawList = rec.models;
-      }
-    }
-  }
-
-  const byId = new Map<string, OpenAiModelInfo>();
-  for (const item of rawList) {
+function extractReasoningEfforts(record: Record<string, unknown>): string[] | undefined {
+  const raw = record.supported_reasoning_levels ?? record.supportedReasoningLevels;
+  if (!Array.isArray(raw)) return undefined;
+  const levels: string[] = [];
+  for (const item of raw) {
     if (typeof item === "string" && item.trim()) {
-      const id = item.trim();
-      if (!byId.has(id)) byId.set(id, { id });
+      levels.push(item.trim());
       continue;
     }
     const rec = asRecord(item);
     if (!rec) continue;
-    const rawId = typeof rec.id === "string" ? rec.id : typeof rec.name === "string" ? rec.name : "";
-    const id = rawId.trim();
-    if (!id || byId.has(id)) continue;
-    const ownedBy = typeof rec.owned_by === "string" ? rec.owned_by : undefined;
-    const contextWindow = extractContextWindow(rec);
-    byId.set(id, { id, ownedBy, contextWindow });
+    const effort =
+      typeof rec.effort === "string"
+        ? rec.effort
+        : typeof rec.reasoning_effort === "string"
+          ? rec.reasoning_effort
+          : "";
+    if (effort.trim()) levels.push(effort.trim());
+  }
+  return levels.length > 0 ? levels : undefined;
+}
+
+function extractDefaultReasoningEffort(record: Record<string, unknown>): string | undefined {
+  const raw =
+    record.default_reasoning_level ??
+    record.defaultReasoningEffort ??
+    record.default_reasoning_effort;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+}
+
+function parseModelsPayload(payload: unknown): OpenAiModelInfo[] {
+  const rawLists: unknown[][] = [];
+  if (Array.isArray(payload)) {
+    rawLists.push(payload);
+  } else {
+    const rec = asRecord(payload);
+    if (rec) {
+      // Providers such as CheapVibeCode return both the OpenAI-style "data"
+      // list and a Codex-style "models" catalog. The catalog carries reasoning
+      // efforts, so read both lists and merge entries by model id.
+      if (Array.isArray(rec.data)) rawLists.push(rec.data);
+      if (Array.isArray(rec.models)) rawLists.push(rec.models);
+    }
+  }
+
+  const byId = new Map<string, OpenAiModelInfo>();
+  for (const rawList of rawLists) {
+    for (const item of rawList) {
+      if (typeof item === "string" && item.trim()) {
+        const id = item.trim();
+        if (!byId.has(id)) byId.set(id, { id });
+        continue;
+      }
+      const rec = asRecord(item);
+      if (!rec) continue;
+      const rawId =
+        typeof rec.id === "string"
+          ? rec.id
+          : typeof rec.name === "string"
+            ? rec.name
+            : typeof rec.slug === "string"
+              ? rec.slug
+              : "";
+      const id = rawId.trim();
+      if (!id) continue;
+      const ownedBy =
+        typeof rec.owned_by === "string"
+          ? rec.owned_by
+          : typeof rec.company === "string"
+            ? rec.company
+            : undefined;
+      const contextWindow = extractContextWindow(rec);
+      const reasoningEfforts = extractReasoningEfforts(rec);
+      const defaultReasoningEffort = extractDefaultReasoningEffort(rec);
+      const existing = byId.get(id);
+      if (!existing) {
+        byId.set(id, { id, ownedBy, contextWindow, reasoningEfforts, defaultReasoningEffort });
+        continue;
+      }
+      if (!existing.ownedBy && ownedBy) existing.ownedBy = ownedBy;
+      if (!existing.contextWindow && contextWindow) existing.contextWindow = contextWindow;
+      if (!existing.reasoningEfforts && reasoningEfforts) existing.reasoningEfforts = reasoningEfforts;
+      if (!existing.defaultReasoningEffort && defaultReasoningEffort) {
+        existing.defaultReasoningEffort = defaultReasoningEffort;
+      }
+    }
   }
 
   return Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));

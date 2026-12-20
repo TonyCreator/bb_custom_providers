@@ -52,7 +52,7 @@ export {
 export const PROVIDER_ID_REGEX = /^[a-z0-9][a-z0-9-]{1,63}$/;
 export const PROXY_ID_REGEX = /^[a-z0-9][a-z0-9-]{1,63}$/;
 
-export const DEFAULT_REQUEST_TIMEOUT_SEC = 120;
+export const DEFAULT_REQUEST_TIMEOUT_SEC = 600;
 export const MIN_REQUEST_TIMEOUT_SEC = 5;
 export const MAX_REQUEST_TIMEOUT_SEC = 600;
 export const MAX_CACHED_MODELS = 200;

@@ -1,8 +1,7 @@
-// TypeScript | app.tsx | BB frontend entry: nav panel, settings section, composer status, brand icons, and colored provider logos
+// TypeScript | app.tsx | BB frontend entry: nav panel, settings section, brand icons, and colored provider logos
 
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 import { BRAND_ICONS, brandLogoDataUri } from "./src/app/components/brand-icons.tsx";
-import { ComposerStatus } from "./src/app/components/composer-status.tsx";
 import { MainPanel } from "./src/app/main-panel.tsx";
 import { SettingsSection } from "./src/app/settings-section.tsx";
 
@@ -78,14 +77,6 @@ export default definePluginApp((app) => {
     title: "Custom Providers",
     description: "Управление кастомными LLM-провайдерами, пулом прокси, голосом и Antigravity.",
     component: SettingsSection,
-  });
-
-  // Rate of the last request and the session's context fill, in the composer's
-  // action row right before the voice, stop and send controls.
-  app.composer.customize({
-    id: "speed-context",
-    scopes: ["thread"],
-    actions: [{ id: "status", component: ComposerStatus }],
   });
 
   app.contentScripts.register({

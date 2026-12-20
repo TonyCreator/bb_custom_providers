@@ -300,8 +300,9 @@ describe("model isolation and shared proxy routing across providers", () => {
       });
       assert.ok(JSON.stringify(client.messages).includes("ALPHA:alpha-pro"));
 
-      // 4. All 3 requests (model/list A, model/list B, chat/completions A) went through sharedProxy
-      assert.equal(proxiedRequests.length, 3);
+      // 4. All 4 requests went through sharedProxy: model/list A, model/list B,
+      // chat/completions A, and the first-turn context window lookup for A.
+      assert.equal(proxiedRequests.length, 4);
       assert.ok(proxiedRequests.some((r) => r.url.includes(`:${serverA.port}/v1/models`)));
       assert.ok(proxiedRequests.some((r) => r.url.includes(`:${serverB.port}/v1/models`)));
       assert.ok(

@@ -48,6 +48,23 @@ All configuration and secrets are stored per-installation in BB's plugin `dataDi
    - **Default Model**: Optional fallback model used if `/models` is unreachable.
 3. Click **Test Connection** (`GET <baseUrl>/models`). Active providers are registered dynamically in BB without restarting or reloading the plugin, with isolated `model/list` catalogs per provider.
 
+## Reasoning Effort Discovery
+
+`GET <baseUrl>/models` can return two lists: the OpenAI-style `data` array and a Codex-style `models` catalog. The plugin reads both and merges them by model id (`id`, `name`, or `slug`). Each `models[]` entry can carry `supported_reasoning_levels` (`[{ "effort": "high" }]`) and `default_reasoning_level`. BB then shows exactly those levels for the model and marks the discovery as `known`.
+
+Non-BB effort names map to the closest BB level: `minimal` → `low`, `thinking` → `medium`, `extra_high` → `xhigh`, `very_high` → `max`. Unknown names are dropped. A model without catalog metadata keeps the 3-level fallback (`low`, `medium`, `high`, default `medium`, discovery `unknown`).
+
+## Context Window Resolution
+
+On the first request of a session the bridge resolves the context size of the selected model, so BB shows the correct context fill from turn 1. The lookup order is:
+
+1. `model/list` cache for the pair `providerId:model`.
+2. `GET <baseUrl>/models`: the `context_window` of that exact model.
+3. The stored value from `model-context-windows.json` in the plugin data dir.
+4. The manual **Context window** provider setting.
+
+A size from `/models` persists per provider model in `model-context-windows.json`, so the next session keeps it after a worker restart. When the stored size equals the freshly fetched size, the record stays untouched: the file content and its timestamp do not change. A missing size retries after 5 minutes. The size reaches BB in the `usage` delta (`modelContextWindow`) and the `contextWindow` delta (`size`, `used`), and it also lands in `context-usage.json`.
+
 ## Responses API and Client Profiles
 
 Some gateways disable `POST /chat/completions` and accept only whitelisted coding clients. Two provider settings cover that:

@@ -33,6 +33,7 @@ import {
   turnStartParamsSchema,
   turnSteerParamsSchema,
   type AvailableModel,
+  type ModelReasoningEffort,
   type PromptInput,
   type ThreadDelta,
   type ThreadEventTokenUsageBreakdown,
@@ -59,10 +60,19 @@ import {
 } from "../shared/speed-stats.ts";
 import { budgetWindow } from "../shared/usage-windows.ts";
 import { writeContextUsage } from "../shared/context-usage.ts";
+import {
+  readModelContextWindow,
+  writeModelContextWindow,
+} from "../shared/model-context-windows.ts";
+import {
+  readModelReasoningLevels,
+  writeModelReasoningLevelsBatch,
+  type ModelReasoningLevelsWrite,
+} from "../shared/model-reasoning-levels.ts";
 import { isOpenRouterBaseUrl } from "../shared/openrouter-catalog.ts";
 import { REQUEST_METRICS_KIND } from "../shared/request-metrics.ts";
 import { resolveModelProviderRouting } from "../shared/schemas.ts";
-import { readRuntimeProvider } from "./runtime-config.ts";
+import { readRuntimeProvider, type RuntimeProviderConfig } from "./runtime-config.ts";
 import { SessionStore, type BridgeSessionRecord } from "./session-store.ts";
 import {
   buildOpenAiTools,
@@ -73,8 +83,22 @@ import {
 
 const MAX_TOOL_ITERATIONS = 64;
 /** Context windows already read from /models, keyed by provider and model. */
-const contextWindowCache = new Map<string, number | null>();
+const contextWindowCache = new Map<string, number>();
+/** Last failed context-window lookup, keyed by provider and model (epoch ms). */
+const contextWindowMissAt = new Map<string, number>();
+/** Backoff before the bridge asks /models again for a model without a context window. */
+const CONTEXT_WINDOW_RETRY_MS = 5 * 60 * 1000;
+/** Fallback when a provider does not advertise reasoning efforts per model. */
 const SUPPORTED_REASONING_EFFORTS = reasoningEffortsForLevels(["low", "medium", "high"]);
+/** Reasoning levels accepted by BB, in ascending effort order. */
+const BB_REASONING_LEVELS = ["none", "low", "medium", "high", "xhigh", "ultracode", "max", "ultra"];
+/** Provider-specific effort names mapped onto the closest BB level. */
+const REASONING_LEVEL_ALIASES: Record<string, string> = {
+  minimal: "low",
+  thinking: "medium",
+  extra_high: "xhigh",
+  very_high: "max",
+};
 
 export interface CreateCustomProvidersBridgeOptions {
   getBridgeDataDir: () => string;
@@ -202,10 +226,97 @@ function mergeUserContents(
   return merged;
 }
 
+function mapReasoningLevel(raw: string): string | null {
+  const key = raw.trim().toLowerCase();
+  const mapped = REASONING_LEVEL_ALIASES[key] ?? key;
+  return BB_REASONING_LEVELS.includes(mapped) ? mapped : null;
+}
+
+/** Where to read and persist last known per-model reasoning levels. */
+interface ReasoningLevelsCacheContext {
+  dataDir: string;
+  providerId: string;
+}
+
+function resolveReasoningEfforts(
+  entry: OpenAiModelInfo,
+  cache?: ReasoningLevelsCacheContext,
+): {
+  efforts: ModelReasoningEffort[];
+  discovery: "known" | "unknown";
+  defaultEffort: string;
+  persist?: ModelReasoningLevelsWrite;
+} {
+  const levels: string[] = [];
+  for (const raw of entry.reasoningEfforts ?? []) {
+    const level = mapReasoningLevel(raw);
+    if (level && !levels.includes(level)) levels.push(level);
+  }
+  if (levels.length > 0) {
+    const efforts = reasoningEffortsForLevels(levels);
+    const defaultEffort = resolveDefaultReasoningEffort(entry.defaultReasoningEffort, efforts);
+    return {
+      efforts,
+      discovery: "known",
+      defaultEffort,
+      ...(cache
+        ? {
+            persist: {
+              providerId: cache.providerId,
+              model: entry.id,
+              efforts: levels,
+              defaultEffort,
+            },
+          }
+        : {}),
+    };
+  }
+
+  // The catalog listed the model without reasoning metadata. Reuse the last
+  // known set for this provider model before falling back to 3 levels.
+  const cached = cache
+    ? readModelReasoningLevels(cache.dataDir, cache.providerId, entry.id)
+    : null;
+  if (cached) {
+    const cachedLevels: string[] = [];
+    for (const raw of cached.efforts) {
+      const level = mapReasoningLevel(raw);
+      if (level && !cachedLevels.includes(level)) cachedLevels.push(level);
+    }
+    if (cachedLevels.length > 0) {
+      const efforts = reasoningEffortsForLevels(cachedLevels);
+      return {
+        efforts,
+        discovery: "known",
+        defaultEffort: resolveDefaultReasoningEffort(cached.defaultEffort, efforts),
+      };
+    }
+  }
+
+  return {
+    efforts: SUPPORTED_REASONING_EFFORTS,
+    discovery: "unknown",
+    defaultEffort: resolveDefaultReasoningEffort(null, SUPPORTED_REASONING_EFFORTS),
+  };
+}
+
+function resolveDefaultReasoningEffort(
+  advertisedRaw: string | null | undefined,
+  efforts: readonly ModelReasoningEffort[],
+): string {
+  const advertised = advertisedRaw ? mapReasoningLevel(advertisedRaw) : null;
+  if (advertised && efforts.some((effort) => effort.reasoningEffort === advertised)) {
+    return advertised;
+  }
+  if (efforts.some((effort) => effort.reasoningEffort === "medium")) return "medium";
+  return efforts[0]?.reasoningEffort ?? "medium";
+}
+
 function mapModelsToAvailable(
   models: readonly OpenAiModelInfo[],
   displayName: string,
   defaultModel: string | null,
+  cache?: ReasoningLevelsCacheContext,
 ): AvailableModel[] {
   const list = [...models];
   if (list.length === 0 && defaultModel) {
@@ -215,18 +326,27 @@ function mapModelsToAvailable(
   const hasConfiguredDefault =
     defaultModel !== null && list.some((entry) => entry.id === defaultModel);
 
-  return list.map((entry, idx) => ({
-    id: entry.id,
-    model: entry.id,
-    displayName: entry.id,
-    description: entry.ownedBy
-      ? `${displayName} (${entry.ownedBy})`
-      : `Model served by ${displayName}`,
-    supportedReasoningEfforts: SUPPORTED_REASONING_EFFORTS,
-    defaultReasoningEffort: "medium",
-    isDefault: hasConfiguredDefault ? entry.id === defaultModel : idx === 0,
-    reasoningDiscovery: "unknown",
-  }));
+  const pendingWrites: ModelReasoningLevelsWrite[] = [];
+  const available = list.map((entry, idx) => {
+    const { efforts, discovery, defaultEffort, persist } = resolveReasoningEfforts(entry, cache);
+    if (persist) pendingWrites.push(persist);
+    return {
+      id: entry.id,
+      model: entry.id,
+      displayName: entry.id,
+      description: entry.ownedBy
+        ? `${displayName} (${entry.ownedBy})`
+        : `Model served by ${displayName}`,
+      supportedReasoningEfforts: efforts,
+      defaultReasoningEffort: defaultEffort,
+      isDefault: hasConfiguredDefault ? entry.id === defaultModel : idx === 0,
+      reasoningDiscovery: discovery,
+    };
+  });
+  if (cache && pendingWrites.length > 0) {
+    writeModelReasoningLevelsBatch(cache.dataDir, pendingWrites);
+  }
+  return available;
 }
 
 function safeParseJsonObject(raw: string): Record<string, unknown> {
@@ -425,29 +545,52 @@ export function createCustomProvidersBridge(
     return undefined;
   };
 
+  /**
+   * Context size for one model. Reads the memory cache filled by model/list
+   * first. On a cache miss the bridge asks GET /models once, so the first
+   * request of a session reports the real context window to BB. A size from
+   * /models persists per provider model across sessions; an equal stored value
+   * stays untouched. When /models has no size, the stored value is the
+   * fallback. Unknown sizes retry after a short backoff.
+   */
   const resolveContextWindow = async (
-    runtime: { provider: { id: string; baseUrl: string; clientProfile: unknown } ; apiKey: string | null; proxyUrl: string | null; requestTimeoutMs: number },
+    runtime: RuntimeProviderConfig,
     model: string,
     signal: AbortSignal,
-    threadId: string,
   ): Promise<number | null> => {
     const key = `${runtime.provider.id}:${model}`;
-    if (contextWindowCache.has(key)) return contextWindowCache.get(key) ?? null;
+    const cached = contextWindowCache.get(key);
+    if (cached !== undefined) return cached;
+    const dataDir = options.getBridgeDataDir();
+    const missedAt = contextWindowMissAt.get(key);
+    if (missedAt !== undefined && Date.now() - missedAt < CONTEXT_WINDOW_RETRY_MS) {
+      return readModelContextWindow(dataDir, runtime.provider.id, model);
+    }
     try {
       const models = await openAiClient.listModels({
         baseUrl: runtime.provider.baseUrl,
         apiKey: runtime.apiKey,
         proxyUrl: runtime.proxyUrl,
+        apiMode: runtime.provider.apiMode,
         timeoutMs: runtime.requestTimeoutMs,
         signal,
-        clientProfile: runtime.provider.clientProfile as never,
+        clientProfile: runtime.provider.clientProfile,
       });
-      const match = models.find((entry) => entry.id === model) ?? models.find((entry) => entry.contextWindow);
+      const match = models.find((entry) => entry.id === model);
       const size = match?.contextWindow ?? null;
+      if (size === null) {
+        contextWindowMissAt.set(key, Date.now());
+        return readModelContextWindow(dataDir, runtime.provider.id, model);
+      }
+      contextWindowMissAt.delete(key);
+      // Persist for the next session. writeModelContextWindow skips the write
+      // when the stored size already equals this one.
+      writeModelContextWindow(dataDir, { providerId: runtime.provider.id, model, size });
       contextWindowCache.set(key, size);
       return size;
     } catch {
-      return null;
+      contextWindowMissAt.set(key, Date.now());
+      return readModelContextWindow(dataDir, runtime.provider.id, model);
     }
   };
 
@@ -544,16 +687,13 @@ export function createCustomProvidersBridge(
       });
       sessions.persist(session);
 
-      const initialRuntime = readRuntimeProvider(options.getBridgeDataDir(), session.providerId);
-      let cachedModelContextWindow: number | null = initialRuntime.provider.contextWindow ?? null;
+      let cachedModelContextWindow: number | null = null;
+      let modelContextWindowResolved = false;
 
       for (let iteration = 0; iteration < MAX_TOOL_ITERATIONS; iteration += 1) {
         if (controller.signal.aborted) break;
 
         const runtime = readRuntimeProvider(options.getBridgeDataDir(), session.providerId);
-        if (runtime.provider.contextWindow !== null) {
-          cachedModelContextWindow = runtime.provider.contextWindow;
-        }
 
         let model = session.model ?? runtime.provider.defaultModel;
         if (!model && runtime.provider.discoverModels) {
@@ -577,10 +717,25 @@ export function createCustomProvidersBridge(
           );
         }
 
-        if (cachedModelContextWindow === null) {
-          cachedModelContextWindow =
-            contextWindowCache.get(`${runtime.provider.id}:${model}`) ??
-            runtime.provider.contextWindow;
+        if (!modelContextWindowResolved) {
+          // First request of the session: resolve the context size of the
+          // selected model. The model's own size from /models wins, then the
+          // manual provider override, so BB shows the correct fill from turn one.
+          if (cachedModelContextWindow === null) {
+            cachedModelContextWindow =
+              contextWindowCache.get(`${runtime.provider.id}:${model}`) ?? null;
+          }
+          if (cachedModelContextWindow === null && runtime.provider.discoverModels) {
+            cachedModelContextWindow = await resolveContextWindow(
+              runtime,
+              model,
+              controller.signal,
+            );
+          }
+          if (cachedModelContextWindow === null) {
+            cachedModelContextWindow = runtime.provider.contextWindow;
+          }
+          modelContextWindowResolved = true;
         }
 
         const perModelRouting = resolveModelProviderRouting(runtime.provider, model);
@@ -1108,13 +1263,19 @@ export function createCustomProvidersBridge(
           return;
         }
 
-        const runtime = readRuntimeProvider(options.getBridgeDataDir(), providerId);
+        const bridgeDataDir = options.getBridgeDataDir();
+        const reasoningCache: ReasoningLevelsCacheContext = {
+          dataDir: bridgeDataDir,
+          providerId,
+        };
+        const runtime = readRuntimeProvider(bridgeDataDir, providerId);
         if (!runtime.provider.discoverModels) {
           io.sendResult(request.id, {
             models: mapModelsToAvailable(
               [],
               runtime.provider.displayName,
               runtime.provider.defaultModel,
+              reasoningCache,
             ),
             selectedOnlyModels: [],
           });
@@ -1130,13 +1291,16 @@ export function createCustomProvidersBridge(
             timeoutMs: runtime.requestTimeoutMs,
           });
           for (const entry of models) {
-            contextWindowCache.set(`${providerId}:${entry.id}`, entry.contextWindow ?? null);
+            const key = `${providerId}:${entry.id}`;
+            if (entry.contextWindow) contextWindowCache.set(key, entry.contextWindow);
+            else contextWindowCache.delete(key);
           }
           io.sendResult(request.id, {
             models: mapModelsToAvailable(
               models,
               runtime.provider.displayName,
               runtime.provider.defaultModel,
+              reasoningCache,
             ),
             selectedOnlyModels: [],
           });
@@ -1160,6 +1324,7 @@ export function createCustomProvidersBridge(
                 [],
                 runtime.provider.displayName,
                 runtime.provider.defaultModel,
+                reasoningCache,
               ),
               selectedOnlyModels: [],
             });

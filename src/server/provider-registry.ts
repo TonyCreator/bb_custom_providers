@@ -15,6 +15,24 @@ const REASONING_EFFORTS: PluginProviderFallbackModel["supportedReasoningEfforts"
   { reasoningEffort: "high", label: "High", description: "Deeper reasoning for complex tasks." },
 ];
 
+/**
+ * Coarse provider-wide reasoning ladder advertised to BB. BB validates every
+ * thread's reasoning level against this list, so it must cover every level the
+ * bridge may report per model (none, low, medium, high, xhigh, ultracode, max,
+ * ultra). Per-model `supportedReasoningEfforts` still narrows the composer
+ * picker for each model.
+ */
+const PROVIDER_REASONING_LEVELS = [
+  { id: "none", label: "None" },
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High" },
+  { id: "xhigh", label: "Extra High" },
+  { id: "ultracode", label: "Ultracode" },
+  { id: "max", label: "Max" },
+  { id: "ultra", label: "Ultra" },
+] as const satisfies NonNullable<PluginProviderDeclaration["reasoningLevels"]>;
+
 export function buildProviderDeclaration(
   pluginId: string,
   provider: StoredProviderConfig,
@@ -64,13 +82,9 @@ export function buildProviderDeclaration(
       supportsThreadArchive: false,
       supportsThreadRename: false,
       permissionModes: ["accept-edits", "full"],
-      reasoningLevels: ["low", "medium", "high"],
+      reasoningLevels: PROVIDER_REASONING_LEVELS.map((level) => level.id),
     },
-    reasoningLevels: [
-      { id: "low", label: "Low" },
-      { id: "medium", label: "Medium" },
-      { id: "high", label: "High" },
-    ],
+    reasoningLevels: PROVIDER_REASONING_LEVELS.map((level) => ({ ...level })),
     composerActions: ["plan"],
     completedTurnDisplay: "collapse",
     extensionKinds: { "request-metrics": { state: requestMetricsSchema } },
