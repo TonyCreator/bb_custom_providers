@@ -463,36 +463,36 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
       {!embedded && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="flex flex-wrap items-center gap-3">
-              <h1 className="text-lg font-semibold text-foreground">Custom Providers</h1>
-              <span className="inline-flex items-center gap-2" title={autoUpdateTitle}>
-                <AutoUpdateSwitch
-                  checked={autoUpdate?.enabled ?? false}
-                  onChange={(next) => void handleToggleAutoUpdate(next)}
-                  disabled={autoUpdateBusy || autoUpdate === null}
-                />
-                <span
-                  className={`text-xs ${
-                    autoUpdate?.enabled
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : "text-muted-foreground"
-                  }`}
-                >
-                  Автообновление
-                </span>
-              </span>
-            </div>
+            <h1 className="text-lg font-semibold text-foreground">Custom Providers</h1>
             <p className="text-xs text-muted-foreground">
               Кастомные OpenAI-совместимые LLM-провайдеры и пул переиспользуемых прокси-серверов.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void loadState()}
-            className="rounded-md border border-border bg-background px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-          >
-            Обновить
-          </button>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5" title={autoUpdateTitle}>
+              <span
+                className={`text-xs ${
+                  autoUpdate?.enabled
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : "text-muted-foreground"
+                }`}
+              >
+                Автообновление
+              </span>
+              <AutoUpdateSwitch
+                checked={autoUpdate?.enabled ?? false}
+                onChange={(next) => void handleToggleAutoUpdate(next)}
+                disabled={autoUpdateBusy || autoUpdate === null}
+              />
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadState()}
+              className="rounded-md border border-border bg-background px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              Обновить
+            </button>
+          </div>
         </div>
       )}
 

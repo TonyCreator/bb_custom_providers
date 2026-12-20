@@ -38,7 +38,7 @@ All configuration and secrets are stored per-installation in BB's plugin `dataDi
 
 ## Auto-Update
 
-The **Auto-update** switch sits next to the **Custom Providers** heading. A gray switch means auto-update is off. A green switch means the plugin checks GitHub once a day at 04:00 server-local time and installs an update automatically: `git fetch`, reset or fast-forward, `npm install` when the manifest changed, `bb plugin build .`, and `bb plugin reload custom-providers`.
+The **Auto-update** switch sits next to the **Обновить** button in the **Custom Providers** header. A gray switch means auto-update is off. A green switch means the plugin checks GitHub once a day at 04:00 server-local time and installs an update automatically: `git fetch`, reset or fast-forward, `npm install` when the manifest changed, `bb plugin build .`, and `bb plugin reload custom-providers`.
 
 - Enabling the switch runs one check immediately.
 - A bb-managed copy under `<dataDir>/plugins/custom-providers/` resets to `origin/main`; manual edits in that copy are discarded.
