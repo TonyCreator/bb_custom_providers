@@ -1,4 +1,4 @@
-// TypeScript | src/server/handlers.ts | RPC handlers for custom providers, connection testing, and proxy pool
+// TypeScript | src/server/handlers.ts | RPC handlers for custom providers, connection testing, and Antigravity
 
 import {
   experimental_PluginRpcRefusal,
@@ -10,7 +10,7 @@ import {
   OpenAiHttpError,
   type OpenAiClient,
 } from "../shared/openai-client.ts";
-import { antigravityHostContract, antigravityUsageOutput } from "../shared/antigravity-usage-contract.ts";
+import { antigravityHostContract } from "../shared/antigravity-usage-contract.ts";
 import { readLimitSnapshots } from "../shared/rate-limits.ts";
 import { readSpeedSamples } from "../shared/speed-stats.ts";
 import { budgetWindow } from "../shared/usage-windows.ts";
@@ -34,6 +34,7 @@ import type {
   AntigravityConnectActionResult,
   AntigravityConnectDoctorResult,
   AntigravityConnectStatusView,
+  AntigravityLoginStartView,
   AutoUpdateStatusView,
   rpcContract,
   VoiceStateView,
@@ -81,7 +82,9 @@ export interface CreateRpcHandlersDeps {
     status: () => Promise<AntigravityConnectStatusView>;
     enable: () => Promise<AntigravityConnectActionResult>;
     disable: () => Promise<AntigravityConnectActionResult>;
-    install: (force?: boolean) => Promise<AntigravityConnectActionResult>;
+    loginStart: () => Promise<AntigravityLoginStartView>;
+    loginComplete: (sessionId: string, code: string) => Promise<AntigravityConnectActionResult>;
+    loginCancel: (sessionId: string) => Promise<{ ok: boolean }>;
     doctor: () => Promise<AntigravityConnectDoctorResult>;
   };
   autoUpdate?: {
@@ -115,6 +118,16 @@ export function createRpcHandlers(
     } catch {
       // Ignore realtime publish errors.
     }
+  };
+
+  const requireAntigravity = () => {
+    if (!deps.antigravityConnect) {
+      throw new experimental_PluginRpcRefusal({
+        code: "invalid",
+        message: "Antigravity ACP integration is not configured on this server.",
+      });
+    }
+    return deps.antigravityConnect;
   };
 
   const toProviderViews = () =>
@@ -837,24 +850,15 @@ export function createRpcHandlers(
         const { hostId } = await bb.sdk.environments.get({ environmentId: thread.environmentId });
         const host = bb.hosts.experimental_client({ contract: antigravityHostContract });
         const cliPath = await deps.antigravityUsageCli?.(hostId);
-        const routed = await host.call("routedUsage", { threadId, ...(cliPath ? { cliPath } : {}) }, { hostId });
-        if (routed !== null) return routed;
-        // Only use the built-in ACP reader when the host has no pool route.
-        const usage = await bb.sdk.system.usageLimits({ hostId, providerId });
-        return antigravityUsageOutput.safeParse(usage[providerId]).data ?? null;
+        // The session host reads quotas directly via agy usage --json.
+        return await host.call("routedUsage", { threadId, ...(cliPath ? { cliPath } : {}) }, { hostId });
       } catch {
         return { status: "error", message: "Не удалось получить квоты на машине сессии Antigravity." };
       }
     },
 
     async antigravity_connect_status() {
-      if (!deps.antigravityConnect) {
-        throw new experimental_PluginRpcRefusal({
-          code: "invalid",
-          message: "Antigravity ACP integration is not configured on this server.",
-        });
-      }
-      return deps.antigravityConnect.status();
+      return requireAntigravity().status();
     },
 
     async antigravity_connect_enable() {
@@ -875,23 +879,22 @@ export function createRpcHandlers(
       return res;
     },
 
-    async antigravity_connect_install(input) {
-      if (!deps.antigravityConnect) {
-        return { ok: false, message: "Antigravity ACP integration is not configured on this server." };
-      }
-      const res = await deps.antigravityConnect.install(Boolean(input?.force));
-      if (res.ok) notifyChange("antigravity:installed", ["state", "antigravity"]);
+    async antigravity_login_start() {
+      return requireAntigravity().loginStart();
+    },
+
+    async antigravity_login_complete({ sessionId, code }) {
+      const res = await requireAntigravity().loginComplete(sessionId, code);
+      if (res.ok) notifyChange("antigravity:login", ["state", "antigravity"]);
       return res;
     },
 
+    async antigravity_login_cancel({ sessionId }) {
+      return requireAntigravity().loginCancel(sessionId);
+    },
+
     async antigravity_connect_doctor() {
-      if (!deps.antigravityConnect) {
-        throw new experimental_PluginRpcRefusal({
-          code: "invalid",
-          message: "Antigravity ACP integration is not configured on this server.",
-        });
-      }
-      return deps.antigravityConnect.doctor();
+      return requireAntigravity().doctor();
     },
 
     async speed_stats(input) {

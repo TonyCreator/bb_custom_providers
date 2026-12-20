@@ -1,8 +1,9 @@
-// TypeScript | src/app/antigravity-tab.tsx | Antigravity ACP setup, status diagnostics, adapter installer, and doctor handshake UI
+// TypeScript | src/app/antigravity-tab.tsx | Official agy sign-in and ACP registration
 
+import { useState } from "react";
 import { experimental_Icon as BbIcon } from "@get-bb/plugin-sdk/app";
 import type {
-  AntigravityConnectActionResult,
+  AntigravityLoginStartView,
   AntigravityConnectDoctorResult,
   AntigravityConnectStatusView,
 } from "./types.ts";
@@ -13,12 +14,18 @@ export interface AntigravityTabProps {
   doctorReport: AntigravityConnectDoctorResult | null;
   busy: boolean;
   message: string | null;
-  onRefresh: () => Promise<void>;
-  onEnable: () => Promise<AntigravityConnectActionResult>;
-  onInstall: (force?: boolean) => Promise<AntigravityConnectActionResult>;
-  onDisable: () => Promise<AntigravityConnectActionResult>;
-  onDoctor: () => Promise<void>;
+  login: AntigravityLoginStartView | null;
+  onRefresh: () => void;
+  onEnable: () => void;
+  onDisable: () => void;
+  onDoctor: () => void;
+  onLoginStart: () => void;
+  onLoginComplete: (code: string) => void;
+  onLoginCancel: () => void;
 }
+
+const button = "rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
+const primary = "rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50";
 
 function StatusRow({
   label,
@@ -48,179 +55,102 @@ function StatusRow({
   );
 }
 
-export function AntigravityTab({
-  pluginId,
-  status,
-  doctorReport,
-  busy,
-  message,
-  onRefresh,
-  onEnable,
-  onInstall,
-  onDisable,
-  onDoctor,
-}: AntigravityTabProps) {
-  if (!status) {
-    return (
-      <div className="rounded-xl border border-border bg-card p-6 text-center text-xs text-muted-foreground">
-        Проверка статуса Antigravity ACP...
-      </div>
-    );
-  }
-
-  const providerLabel = status.pickerRegistered
-    ? `${status.providerId} — зарегистрирован в provider-acp`
-    : status.enabled
-      ? `${status.providerId} — записан в config.json`
-      : status.nativeProviderPresent
-        ? `${status.providerId} — активен встроенный провайдер BB`
-        : `${status.providerId} — не подключён`;
-
-  const providerTone =
-    status.pickerRegistered || status.enabled || status.nativeProviderPresent ? "good" : "warn";
-
-  const agyLabel = status.agy
-    ? `${status.agy.version ? `${status.agy.version} · ` : ""}${status.agy.path}` +
-      (status.agy.authState === "ok"
-        ? ` (подписка активна, моделей: ${status.agy.modelCount ?? 0})`
-        : status.agy.authState === "failed"
-          ? " — требуется вход (запустите agy)"
-          : " — статус входа не проверялся")
-    : "не найден (установите Google Antigravity CLI)";
-
-  const agyTone = status.agyMissing
-    ? "bad"
-    : status.agy?.authState === "ok"
-      ? "good"
-      : status.agy?.authState === "failed"
-        ? "bad"
-        : "normal";
+function LoginPanel({ authUrl, busy, onLoginComplete, onLoginCancel }: {
+  authUrl: string;
+} & Pick<AntigravityTabProps, "busy" | "onLoginComplete" | "onLoginCancel">) {
+  const [code, setCode] = useState("");
+  const [copyMessage, setCopyMessage] = useState("");
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(authUrl);
+      setCopyMessage("Ссылка скопирована.");
+    } catch {
+      setCopyMessage("Скопируйте ссылку вручную.");
+    }
+  };
 
   return (
-    <div className="space-y-4">
-      <div className="rounded-xl border border-border bg-card p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-background text-foreground">
-              <BbIcon name={`${pluginId}/antigravity`} className="h-5 w-5" aria-hidden="true" />
-            </span>
-            <div>
-              <h2 className="text-sm font-semibold text-foreground">
-                Подключение Antigravity (ACP)
-              </h2>
-              <p className="text-xs text-muted-foreground">
-                Поиск `agy` и `agy-acp`, нормализация моделей с `Reasoning Effort`, автопродолжение и квоты.
-              </p>
-            </div>
-          </div>
+    <form className="mt-4 space-y-3 rounded-lg border border-border p-3 text-xs" onSubmit={(event) => {
+      event.preventDefault();
+      if (busy || !code.trim()) return;
+      onLoginComplete(code.trim());
+      setCode("");
+    }}>
+      <p>Откройте ссылку Google, войдите в аккаунт и вставьте код авторизации.</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <input aria-label="Ссылка для входа" readOnly value={authUrl} onFocus={(event) => event.target.select()}
+          className="min-w-0 flex-1 rounded-md border border-border bg-background p-2 font-mono" />
+        <a className={button} href={authUrl} target="_blank" rel="noopener noreferrer">Открыть</a>
+        <button className={button} type="button" onClick={copy}>Копировать</button>
+      </div>
+      {copyMessage && <p role="status">{copyMessage}</p>}
+      <label className="block">Код авторизации
+        <input className="mt-1 block w-full rounded-md border border-border bg-background p-2"
+          type="password" autoComplete="off" maxLength={4000} value={code} disabled={busy}
+          onChange={(event) => setCode(event.target.value)} />
+      </label>
+      <div className="flex gap-2">
+        <button className={primary} disabled={busy || !code.trim()} type="submit">Завершить вход</button>
+        <button className={button} disabled={busy} type="button" onClick={onLoginCancel}>Отмена</button>
+      </div>
+    </form>
+  );
+}
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void onRefresh()}
-            className="rounded-md border border-border bg-background px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-          >
-            Обновить статус
-          </button>
+export function AntigravityTab({
+  pluginId, status, doctorReport, busy, message, login, onRefresh, onEnable, onDisable,
+  onDoctor, onLoginStart, onLoginComplete, onLoginCancel,
+}: AntigravityTabProps) {
+  const agy = status?.agy;
+  const registration = status?.enabled ? "подключён" : status?.pickerRegistered
+    ? "обновите регистрацию" : "не подключён";
+  const account = agy?.authState === "ok" ? agy.email ?? "вход выполнен" : "требуется вход";
+  const handshake = doctorReport?.handshake;
+  const unavailable = busy || !agy || !!login;
+
+  return (
+    <div className="rounded-xl border border-border bg-card p-4">
+      <div className="mb-3 flex flex-wrap items-center gap-3">
+        <BbIcon name={`${pluginId}/antigravity`} className="h-5 w-5" aria-hidden="true" />
+        <div className="flex-1">
+          <h2 className="text-sm font-semibold">Antigravity ACP</h2>
+          <p className="text-xs text-muted-foreground">Один аккаунт Google через официальный CLI agy.</p>
         </div>
-
+        <button className={button} disabled={busy} type="button" onClick={onRefresh}>Проверить статус</button>
+      </div>
+      {status && <>
         <div className="rounded-lg border border-border bg-background px-3 py-1">
-          <StatusRow label="Провайдер BB" value={providerLabel} tone={providerTone} />
-          <StatusRow label="Транспорт ACP" value={status.transport} />
-          <StatusRow label="CLI (agy)" value={agyLabel} tone={agyTone} />
-          <StatusRow
-            label="ACP-адаптер"
-            value={status.adapterPath ?? "не найден (скачается автоматически при установке)"}
-            tone={status.adapterMissing ? "warn" : "good"}
-          />
+          <StatusRow label="Провайдер BB" value={`${status.providerId} — ${registration}`}
+            tone={status.enabled ? "good" : "warn"} />
+          <StatusRow label="CLI agy" value={agy ? [agy.version, agy.path].filter(Boolean).join(" · ") : "не найден"}
+            tone={agy ? "normal" : "bad"} />
+          <StatusRow label="Аккаунт" value={account} tone={agy?.authState === "ok" ? "good" : "warn"} />
+          <StatusRow label="Модели" value={String(agy?.modelCount ?? "—")} />
+          <StatusRow label="Сеть" value="Прямое подключение без прокси" />
           <StatusRow label="Конфиг BB" value={status.configPath} />
         </div>
-
-        {status.drift && (
-          <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-            Обнаружено расхождение конфига: {status.drift}. Нажмите «Подключить / Обновить» для синхронизации.
-          </div>
-        )}
-
-        {status.agyMissing && (
-          <div className="mt-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-            CLI `agy` не найден на этой машине. Установите Antigravity CLI, выполните вход через `agy`, затем нажмите «Подключить».
-          </div>
-        )}
-
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={busy || status.agyMissing}
-            onClick={() => void onEnable()}
-            className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-          >
-            {status.enabled ? "Обновить регистрацию ACP" : "Подключить Antigravity"}
+        {status.drift && <p className="mt-3 text-xs text-amber-700 dark:text-amber-300">{status.drift}</p>}
+        {(status.agyMissing || agy?.error) && <p className="mt-3 break-words text-xs text-destructive">
+          {agy?.error ?? "Установите Google Antigravity CLI и проверьте статус."}
+        </p>}
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button className={button} disabled={unavailable} type="button" onClick={onLoginStart}>Войти через agy</button>
+          <button className={primary} disabled={unavailable} type="button" onClick={onEnable}>
+            {status.pickerRegistered ? "Обновить регистрацию" : "Подключить"}
           </button>
-
-          <button
-            type="button"
-            disabled={busy || status.agyMissing}
-            onClick={() => void onInstall(status.adapterMissing ? false : true)}
-            className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
-          >
-            {status.adapterMissing ? "Скачать agy-acp и подключить" : "Переустановить agy-acp"}
-          </button>
-
-          <button
-            type="button"
-            disabled={busy || status.agyMissing || status.adapterMissing}
-            onClick={() => void onDoctor()}
-            className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
-          >
-            Проверить handshake (Doctor)
-          </button>
-
-          {status.enabled && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void onDisable()}
-              className="rounded-md border border-destructive/40 bg-background px-3 py-1.5 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
-            >
-              Отключить регистрацию
-            </button>
-          )}
+          <button className={button} disabled={unavailable} type="button" onClick={onDoctor}>Проверить handshake (Doctor)</button>
+          <button className={`${button} text-destructive`} disabled={busy || !!login || !status.pickerRegistered}
+            type="button" onClick={onDisable}>Отключить регистрацию</button>
         </div>
-
-        {message && (
-          <div className="mt-3 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-foreground">
-            {message}
-          </div>
-        )}
-      </div>
-
-      {doctorReport && (
-        <div className="rounded-xl border border-border bg-card p-4">
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Результат проверки ACP (Doctor)
-          </h3>
-          {doctorReport.handshake ? (
-            <div
-              className={`rounded-lg border px-3 py-2 text-xs ${
-                doctorReport.handshake.ok
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                  : "border-destructive/30 bg-destructive/10 text-destructive"
-              }`}
-            >
-              {doctorReport.handshake.ok
-                ? `ACP initialize успешен: ${doctorReport.handshake.agentName ?? "antigravity"} ${
-                    doctorReport.handshake.version ?? ""
-                  }`
-                : `Ошибка ACP initialize: ${doctorReport.handshake.error ?? "неизвестная ошибка"}`}
-            </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              ACP handshake пропущен: адаптер не найден.
-            </p>
-          )}
-        </div>
-      )}
+      </>}
+      {login && <LoginPanel key={login.sessionId} authUrl={login.authUrl} busy={busy}
+        onLoginComplete={onLoginComplete} onLoginCancel={onLoginCancel} />}
+      {(busy || message) && <p role="status" className="mt-3 text-xs">{busy ? "Ожидание ответа agy…" : message}</p>}
+      {doctorReport && <div className="mt-3">
+        <StatusRow label="Doctor · ACP initialize" tone={handshake?.ok ? "good" : "bad"}
+          value={handshake?.ok ? `OK · ${handshake.agentName ?? "Antigravity"} ${handshake.version ?? ""}`
+            : handshake?.error ?? "agy не найден"} />
+      </div>}
     </div>
   );
 }

@@ -23,6 +23,7 @@ import type {
   AntigravityConnectActionResult,
   AntigravityConnectDoctorResult,
   AntigravityConnectStatusView,
+  AntigravityLoginStartView,
   ApiMode,
   AutoUpdateStatusView,
   ClientProfile,
@@ -112,6 +113,7 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
   const [autoUpdateBusy, setAutoUpdateBusy] = useState(false);
   const [antigravityDoctor, setAntigravityDoctor] =
     useState<AntigravityConnectDoctorResult | null>(null);
+  const [login, setLogin] = useState<AntigravityLoginStartView | null>(null);
   const [antigravityBusy, setAntigravityBusy] = useState(false);
   const [antigravityMessage, setAntigravityMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -123,15 +125,13 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
 
   const loadState = useCallback(async () => {
     try {
-      const [next, nextVoice, nextAgy, nextAutoUpdate] = await Promise.all([
+      const [next, nextVoice, nextAutoUpdate] = await Promise.all([
         rpc.call("get_state", null),
         rpc.call("get_voice_state", null).catch(() => null),
-        rpc.call("antigravity_connect_status", null).catch(() => null),
         rpc.call("auto_update_status", null).catch(() => null),
       ]);
       setState(next);
       if (nextVoice) setVoiceState(nextVoice);
-      if (nextAgy) setAntigravityStatus(nextAgy);
       if (nextAutoUpdate) setAutoUpdate(nextAutoUpdate);
       setLoadError(null);
     } catch (err) {
@@ -287,44 +287,58 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
     return rpc.call("fetch_openrouter_catalog", stripUndefinedJson(input));
   };
 
-  const handleRefreshAntigravity = async () => {
-    setAntigravityBusy(true);
-    try {
-      const next = await rpc.call("antigravity_connect_status", null);
-      setAntigravityStatus(next);
-    } finally {
-      setAntigravityBusy(false);
-    }
-  };
-
-  const runAntigravityAction = async (
-    action: () => Promise<AntigravityConnectActionResult>,
-  ): Promise<AntigravityConnectActionResult> => {
+  const runAntigravity = useCallback(async (action: () => Promise<void>) => {
     setAntigravityBusy(true);
     setAntigravityMessage(null);
+    setAntigravityDoctor(null);
     try {
-      const res = await action();
-      setAntigravityMessage(res.message);
-      if (res.status) setAntigravityStatus(res.status);
-      return res;
-    } finally {
-      setAntigravityBusy(false);
-    }
-  };
-
-  const handleDoctorAntigravity = async () => {
-    setAntigravityBusy(true);
-    setAntigravityMessage(null);
-    try {
-      const report = await rpc.call("antigravity_connect_doctor", null);
-      setAntigravityDoctor(report);
-      setAntigravityStatus(report.status);
+      await action();
     } catch (err) {
       setAntigravityMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setAntigravityBusy(false);
     }
+  }, []);
+
+  const handleRefreshAntigravity = useCallback(() => runAntigravity(async () => {
+    setAntigravityStatus(await rpc.call("antigravity_connect_status", null));
+  }), [rpc, runAntigravity]);
+
+  useEffect(() => {
+    if (activeTab === "antigravity") void handleRefreshAntigravity();
+  }, [activeTab, handleRefreshAntigravity]);
+
+  const runAntigravityAction = (action: () => Promise<AntigravityConnectActionResult>) =>
+    runAntigravity(async () => {
+      const result = await action();
+      setAntigravityMessage(result.message);
+      if (result.status) setAntigravityStatus(result.status);
+    });
+
+  const handleDoctorAntigravity = () => runAntigravity(async () => {
+    const report = await rpc.call("antigravity_connect_doctor", null);
+    setAntigravityDoctor(report);
+    setAntigravityStatus(report.status);
+  });
+
+  const handleLoginStart = () => runAntigravity(async () => {
+    setLogin(await rpc.call("antigravity_login_start", null));
+  });
+
+  const handleLoginComplete = (code: string) => {
+    if (!login) return;
+    return runAntigravityAction(async () => {
+      const result = await rpc.call("antigravity_login_complete", { sessionId: login.sessionId, code });
+      setLogin(null);
+      return result;
+    });
   };
+
+  const handleLoginCancel = () => runAntigravity(async () => {
+    if (!login) return;
+    await rpc.call("antigravity_login_cancel", { sessionId: login.sessionId });
+    setLogin(null);
+  });
 
   const handleSetAppearance = async (
     id: string,
@@ -606,11 +620,10 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
               onEnable={() =>
                 runAntigravityAction(() => rpc.call("antigravity_connect_enable", null))
               }
-              onInstall={(force) =>
-                runAntigravityAction(() =>
-                  rpc.call("antigravity_connect_install", force ? { force } : null),
-                )
-              }
+              login={login}
+              onLoginStart={handleLoginStart}
+              onLoginComplete={handleLoginComplete}
+              onLoginCancel={handleLoginCancel}
               onDisable={() =>
                 runAntigravityAction(() => rpc.call("antigravity_connect_disable", null))
               }

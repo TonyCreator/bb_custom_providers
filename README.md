@@ -159,7 +159,7 @@ The bridge records `used` and `size` per thread into `<bridge-data>/context-usag
 
 ### Limit windows
 
-- **Antigravity account.** Hover over the context dial or generation rate in an Antigravity ACP thread to see remaining quotas and reset times. The server resolves the thread’s machine and runs its installed `agy-pool-bin.mjs`, pinning the thread-mapped or active account and preserving the pool’s proxy environment. A pool failure never falls back to a direct request. Hosts without a pool use BB’s native ACP quota reader, or an explicit CLI override scoped by `antigravityUsageCliHostId` and `antigravityUsageCliPath` in plugin settings. This supports installations where a newer `agy` rejects quota requests but an installed older CLI still works through the same VPN. The Windows installation uses `C:\Users\danik\.local\bin\agy.exe` (1.5.25); generation and quota probes both use `tun2`. The card shows a status if the machine or route is unavailable.
+- **Antigravity account.** Hover over the context dial or generation rate in an Antigravity ACP thread to see quotas and reset times. The thread's machine runs `agy usage --json` directly. To specify the official CLI path on a particular machine, set `antigravityUsageCliHostId` and `antigravityUsageCliPath`.
 - **Provider headers.** Any `*ratelimit-limit-*`, `*ratelimit-remaining-*`, and `*ratelimit-reset-*` header is parsed into a window with a percent and a reset time, and stored in `<bridge-data>/rate-limits.json`.
 - **Token budget.** A provider form field «Бюджет вывода за 30 дней (токены)» counts the plugin's own measurements against a budget you set. Leave it empty for no window.
 
@@ -176,9 +176,18 @@ Existing providers use these logos through the appearance setting. Generic icons
 
 ## Antigravity ACP Connection
 
-Custom Providers also includes cross-platform `acp-antigravity` setup and diagnostics for both Windows and macOS:
+`acp-antigravity` runs the official Google Antigravity CLI as `agy acp` with one account in the user's real home directory. The CLI manages authentication. Custom Providers does not copy OAuth tokens or configure a proxy or VPN.
 
-- Open **Custom Providers → Antigravity** (or run `bb custom-providers antigravity status|doctor|install|enable|disable`).
-- Auto-discovers `agy` / `agy.exe` and `agy-acp` / `agy-acp.exe` (or downloads `agy-acp` from `shubzkothekar/antigravity-acp` releases into `~/.local/bin`).
-- Wraps the adapter with `shim/acp-normalize.mjs` to group effort-suffixed models dynamically into families with native `Reasoning Effort` (`thought_level`) and auto-continue on print-mode yields.
-- Registers `acp-antigravity` in `provider-acp` (`customAgents`) and `config.json` (`customAcpAgents`) without overwriting BB's native provider when already active unless requested explicitly.
+1. Install the official `agy` CLI. BB searches `PATH` and `~/.local/bin`. Set `antigravityAgyCommand` to the absolute path of `agy` or `agy.exe` if needed.
+2. Open **Custom Providers → Antigravity**. If you need to sign in, choose **Войти через agy**. The plugin starts `agy login --no-browser`. Open or copy the Google OAuth link, paste the code and choose **Завершить вход**. **Отмена** stops the pending login.
+3. Check the account and model count. Choose **Подключить** or **Обновить регистрацию** to register `antigravity` in `provider-acp` → `customAgents`. Auto-setup does this on startup by default. Disabling registration opts out until you enable it again. It does not sign you out.
+4. Run **Проверить handshake (Doctor)** to test ACP `initialize` over stdio.
+
+The entry uses `args: ["acp"]`, `dialect: "antigravity"`, and no `icon` or `logo`. It sets `AG_LS_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and all four lowercase equivalents to empty strings. Sign-in, status, Doctor and quota commands remove these variables from their process environment. This does not change system network settings.
+
+```sh
+bb custom-providers antigravity status --json
+bb custom-providers antigravity enable
+bb custom-providers antigravity doctor --json
+bb custom-providers antigravity disable
+```

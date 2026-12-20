@@ -21,8 +21,24 @@ export function toCustomAgentsEntry(agent: CustomAcpAgent): Record<string, unkno
   if (agent.args && agent.args.length > 0) entry.args = agent.args;
   if (agent.env && Object.keys(agent.env).length > 0) entry.env = agent.env;
   if (agent.cwd) entry.cwd = agent.cwd;
+  if (agent.dialect) entry.dialect = agent.dialect;
+  if (agent.providerUsage === true) entry.providerUsage = true;
+  if (agent.supportsManualCompaction === true) entry.supportsManualCompaction = true;
+  if (agent.permissionCli) entry.permissionCli = agent.permissionCli;
   if (agent.nativeSkillRoots) entry.nativeSkillRoots = agent.nativeSkillRoots;
   return entry;
+}
+
+export function findCustomAgent(list: unknown[], agentId: string): unknown {
+  return list.find((entry) => readId(entry) === agentId);
+}
+
+export function removeCustomAgents(list: unknown[], agentIds: readonly string[]): unknown[] {
+  const drop = new Set(agentIds);
+  return list.filter((entry) => {
+    const id = readId(entry);
+    return id === undefined || !drop.has(id);
+  });
 }
 
 export function parseCustomAgentsSetting(value: unknown): unknown[] {

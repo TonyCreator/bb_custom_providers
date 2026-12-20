@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -19,28 +19,34 @@ test("parses actual CLI quotas and removes epoch reset placeholders", () => {
   ]);
 });
 
-test("pins the session account and delegates all routing to the installed launcher", async () => {
-  const root = await mkdtemp(join(tmpdir(), "bb-agy-route-"));
-  const pool = join(root, "antigravity-pool");
-  try {
-    await mkdir(pool);
-    await writeFile(join(pool, "pool.json"), JSON.stringify({ enabled: true, activeAccountId: "active", accounts: [
-      { id: "active", email: "active@example.test" }, { id: "session", email: "session@example.test" },
-    ] }));
-    await writeFile(join(pool, "thread-accounts.json"), JSON.stringify({ thr_test: "session" }));
-    await writeFile(join(root, "agy-pool-bin.mjs"), `import fs from 'node:fs';
-fs.writeFileSync(${JSON.stringify(join(root, "observed.json"))}, JSON.stringify({ args: process.argv.slice(2), account: process.env.AGY_POOL_ACCOUNT, thread: process.env.BB_THREAD_ID, proxy: process.env.HTTPS_PROXY }));
-console.log(${JSON.stringify(JSON.stringify(answer))});`);
-    const env = { ...process.env, AGY_REAL_HOME: root, BB_DATA_DIR: root, AGY_POOL_ACCOUNT: "", HTTPS_PROXY: "http://test-route.invalid:8123" };
-    const result = await readRoutedAntigravityUsage("thr_test", new AbortController().signal, undefined, env);
-    assert.equal(result?.accountEmail, "session@example.test");
-    assert.deepEqual(JSON.parse(await readFile(join(root, "observed.json"), "utf8")), {
-      args: ["usage", "--json"], account: "session", thread: "thr_test", proxy: env.HTTPS_PROXY,
-    });
-    await writeFile(join(root, "agy-pool-bin.mjs"), "console.error('Bad Gateway http://secret:password@proxy.invalid'); process.exit(1);");
-    const failure = await readRoutedAntigravityUsage("thr_test", new AbortController().signal, "unused-fallback", env);
+test("runs agy usage --json directly with the inherited home and no proxy variables",
+  { skip: process.platform === "win32" }, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "bb-agy-usage-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const cli = join(root, "agy");
+    const observed = join(root, "observed.json");
+    await writeFile(cli, `#!${process.execPath}
+const fs = require('node:fs');
+fs.writeFileSync(${JSON.stringify(observed)}, JSON.stringify({
+  args: process.argv.slice(2), home: process.env.HOME,
+  keys: Object.keys(process.env).filter(key => /^(ag_ls|http|https|all)_proxy$/i.test(key)),
+}));
+console.log(${JSON.stringify(JSON.stringify(answer))});`, { mode: 0o755 });
+    const env = {
+      HOME: root, PATH: root, HTTP_PROXY: "x", HTTPS_PROXY: "x", AG_LS_PROXY: "x", ALL_PROXY: "x",
+      http_proxy: "x", https_proxy: "x", ag_ls_proxy: "x", all_proxy: "x",
+    };
+    const signal = new AbortController().signal;
+    for (const command of [cli, undefined]) {
+      const result = await readRoutedAntigravityUsage("thr_test", signal, command, env);
+      assert.deepEqual(result, parseAntigravityUsage(JSON.stringify(answer)));
+      assert.deepEqual(JSON.parse(await readFile(observed, "utf8")), {
+        args: ["usage", "--json"], home: root, keys: [],
+      });
+    }
+    await writeFile(cli, "#!/bin/sh\necho sensitive >&2\nexit 1\n");
+    const failure = await readRoutedAntigravityUsage("thr_test", signal, cli, env);
     assert.equal(failure?.status, "error");
-    assert.doesNotMatch(JSON.stringify(failure), /secret|password|proxy.invalid/);
-    assert.match(failure?.message ?? "", /Другой маршрут не использовался/);
-  } finally { await rm(root, { recursive: true, force: true }); }
-});
+    assert.doesNotMatch(JSON.stringify(failure), /sensitive/);
+    await assert.rejects(readRoutedAntigravityUsage("thr_test", signal, "other", env), /Invalid CLI path/);
+  });

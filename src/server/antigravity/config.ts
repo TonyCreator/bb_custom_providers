@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-/** A `customAcpAgents[]` entry, as BB's `customAcpAgentSchema` validates it. */
+/** A provider-acp `customAgents` entry, as BB's strict customAcpAgentSchema validates it. */
 export interface CustomAcpAgent {
   id: string;
   displayName: string;
@@ -13,12 +13,18 @@ export interface CustomAcpAgent {
   args?: string[];
   env?: Record<string, string>;
   cwd?: string;
-  logo?: string;
+  dialect?: string;
+  providerUsage?: boolean;
+  supportsManualCompaction?: boolean;
+  permissionCli?: {
+    full?: string[];
+    workspaceWrite?: string[];
+    insertAfterArgs?: number;
+  };
   nativeSkillRoots?: {
     user?: Array<{ path: string; recursive?: boolean }>;
     project?: Array<{ path: string; recursive?: boolean; ancestors?: boolean }>;
   };
-  supportsManualCompaction?: boolean;
 }
 
 export function resolveDataDir(env: NodeJS.ProcessEnv = process.env): string {

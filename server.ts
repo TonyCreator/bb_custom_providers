@@ -3,7 +3,12 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cliCommand, defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
-import { installAdapter } from "./src/server/antigravity/adapter-install.ts";
+import {
+  cancelAllAntigravityLogins,
+  cancelAntigravityLogin,
+  completeAntigravityLogin,
+  startAntigravityLogin,
+} from "./src/server/antigravity/login.ts";
 import { resolveDataDir } from "./src/server/antigravity/config.ts";
 import {
   bootstrapAntigravity,
@@ -14,7 +19,7 @@ import {
   syncSkillsToGemini,
   type AntigravityConnectOptions,
   type AntigravityStatus,
-  type Transport,
+  resolveAgyPath,
 } from "./src/server/antigravity/connect.ts";
 import { waitForProviderAcp } from "./src/server/antigravity/provider-acp-agents.ts";
 import { AutoUpdateController } from "./src/server/auto-update.ts";
@@ -38,25 +43,15 @@ function toStatusWire(status: AntigravityStatus) {
 }
 
 function renderAntigravityStatus(status: AntigravityStatus): string {
-  const picker =
-    status.pickerRegistered === true
-      ? "in picker"
-      : status.pickerRegistered === false
-        ? "not in picker"
-        : status.enabled
-          ? "registered"
-          : status.nativeProviderPresent
-            ? "native BB provider"
-            : "not registered";
+  const { agy } = status;
   const lines = [
-    `Provider   ${status.providerId}  ${picker}`,
+    `Provider   ${status.providerId}  ${status.enabled ? "enabled" : "not enabled"}`,
     `Config     ${status.configPath}`,
-    `Transport  ${status.transport}`,
-    status.agy
-      ? `agy        ${status.agy.path}${status.agy.version ? ` (${status.agy.version})` : ""} — ${status.agy.authState}`
-      : "agy        MISSING",
-    status.adapterPath ? `adapter    ${status.adapterPath}` : "adapter    MISSING",
+    agy ? `agy        ${agy.path} ${agy.version ?? ""}` : "agy        MISSING",
+    `Auth       ${agy?.authState ?? "unknown"}${agy?.email ? ` (${agy.email})` : ""}`,
+    `Models     ${agy?.modelCount ?? "unknown"}`,
   ];
+  if (agy?.error) lines.push(`Error      ${agy.error}`);
   if (status.drift) {
     lines.push(`Drift      ${status.drift}`);
   }
@@ -80,62 +75,27 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       default: "",
       label: "Antigravity quota CLI machine ID",
       description:
-        "Machine for the optional CLI override. Hosts with an Antigravity pool always use the pool launcher.",
+        "Machine where the optional agy path for quota checks applies.",
     },
     antigravityUsageCliPath: {
       type: "string",
       default: "",
       label: "Antigravity quota CLI path",
       description:
-        "Absolute path to agy or agy.exe on the selected machine. Leave empty to use BB's built-in ACP quota reader.",
+        "Absolute path to agy or agy.exe on the selected machine. Leave empty to discover agy on the host.",
     },
     antigravityAutoSetup: {
       type: "boolean",
       default: true,
       label: "Antigravity ACP auto-setup",
       description:
-        "Automatically configure acp-antigravity in provider-acp when BB does not already supply it natively.",
-    },
-    antigravityTransport: {
-      type: "select",
-      options: ["connect", "cli"],
-      default: "connect",
-      label: "Antigravity ACP transport",
-      description:
-        "connect keeps one agy language server warm; cli spawns agy per turn as fallback.",
+        "Register the official agy acp command in provider-acp on startup.",
     },
     antigravityAgyCommand: {
       type: "string",
       default: "",
       label: "Antigravity agy CLI path",
       description: "Absolute path to agy or agy.exe. Empty auto-detects across PATH and ~/.local/bin.",
-    },
-    antigravityAdapterCommand: {
-      type: "string",
-      default: "",
-      label: "Antigravity ACP adapter path",
-      description: "Absolute path to agy-acp or agy-acp.exe. Empty auto-detects or downloads.",
-    },
-    antigravityCompatibilityShim: {
-      type: "boolean",
-      default: true,
-      label: "Antigravity model normalization shim",
-      description:
-        "Wrap agy-acp to group effort-suffixed models into families with native Reasoning Effort and auto-continue.",
-    },
-    antigravityAutoContinue: {
-      type: "boolean",
-      default: true,
-      label: "Antigravity auto-continue on yield",
-      description:
-        "Keep print-mode ACP turns going when agy exits while mentioning background or pending work.",
-    },
-    antigravityClearProxyEnv: {
-      type: "boolean",
-      default: true,
-      label: "Antigravity clear inherited proxy env",
-      description:
-        "Strip HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/AG_LS_PROXY inside the shim so system VPN routes traffic cleanly.",
     },
   });
 
@@ -192,12 +152,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     return {
       agentId: "antigravity",
       displayName: "Antigravity",
-      transport: (current.antigravityTransport as Transport) || "connect",
       agyCommand: current.antigravityAgyCommand || "",
-      adapterCommand: current.antigravityAdapterCommand || "",
-      compatibilityShim: current.antigravityCompatibilityShim !== false,
-      autoContinue: current.antigravityAutoContinue !== false,
-      clearProxyEnv: current.antigravityClearProxyEnv !== false,
     };
   };
 
@@ -208,10 +163,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     } catch {
       return false;
     }
-  };
-
-  const reloadServerConfig = async (): Promise<void> => {
-    await bb.sdk.system.reloadConfig();
   };
 
   const antigravityConnect = {
@@ -230,15 +181,15 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       try {
         await bb.storage.kv.delete(ANTIGRAVITY_OPTED_OUT_KEY);
         const opts = await getAntigravityOptions();
-        const result = await enableAntigravity(opts, dataDir, pluginRoot, reloadServerConfig, {
+        const result = await enableAntigravity(opts, dataDir, {
           registry: bb.sdk?.plugins,
         });
         const status = await antigravityConnect.status();
         return {
-          ok: true,
-          message: result.reloaded
-            ? `${result.providerId} подключён и доступен в списке провайдеров BB.`
-            : `Записано в ${result.configPath}. Перезагрузи конфиг BB (${result.reloadError ?? "reload failed"}).`,
+          ok: status.enabled,
+          message: status.enabled
+            ? `${result.providerId} зарегистрирован в provider-acp.`
+            : status.drift ?? "Не удалось подтвердить регистрацию в provider-acp.",
           status,
         };
       } catch (error) {
@@ -249,7 +200,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       try {
         await bb.storage.kv.set(ANTIGRAVITY_OPTED_OUT_KEY, true);
         const opts = await getAntigravityOptions();
-        const result = await disableAntigravity(opts, dataDir, reloadServerConfig, {
+        const result = await disableAntigravity(opts, dataDir, {
           registry: bb.sdk?.plugins,
         });
         const status = await antigravityConnect.status();
@@ -264,32 +215,23 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         return { ok: false, message: (error as Error).message };
       }
     },
-    install: async (force = false) => {
-      try {
-        const adapter = await installAdapter({ force });
-        await bb.storage.kv.delete(ANTIGRAVITY_OPTED_OUT_KEY);
-        const opts = await getAntigravityOptions();
-        const result = await enableAntigravity(opts, dataDir, pluginRoot, reloadServerConfig, {
-          registry: bb.sdk?.plugins,
-        });
-        const status = await antigravityConnect.status();
-        return {
-          ok: true,
-          message: adapter.downloaded
-            ? `Адаптер скачан (${adapter.path}) и ${result.providerId} подключён к BB.`
-            : `Адаптер найден (${adapter.path}) и ${result.providerId} подключён к BB.`,
-          status,
-        };
-      } catch (error) {
-        return { ok: false, message: (error as Error).message };
-      }
+    loginStart: async () => {
+      const agyPath = await resolveAgyPath(await getAntigravityOptions());
+      if (!agyPath) throw new Error("Установите Google Antigravity CLI (agy).");
+      return startAntigravityLogin(agyPath);
     },
+    loginComplete: async (sessionId: string, code: string) => {
+      const result = await completeAntigravityLogin(sessionId, code);
+      if (!result.ok) return result;
+      return { ...result, status: await antigravityConnect.status() };
+    },
+    loginCancel: async (sessionId: string) => ({ ok: cancelAntigravityLogin(sessionId) }),
     doctor: async () => {
       const [opts, nativeProviderPresent] = await Promise.all([
         getAntigravityOptions(),
         hasNativeAntigravityProvider(),
       ]);
-      const report = await doctorAntigravity(opts, dataDir, pluginRoot, {
+      const report = await doctorAntigravity(opts, dataDir, {
         registry: bb.sdk?.plugins,
         hasNativeProvider: nativeProviderPresent,
       });
@@ -339,43 +281,26 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             summary: "Show Antigravity ACP connection status",
             options: { json: { type: "boolean", description: "Output JSON" } },
             async run({ options }) {
-              const opts = await getAntigravityOptions();
-              const nativeProviderPresent = await hasNativeAntigravityProvider();
-              const status = await readAntigravityStatus(opts, dataDir, {
-                registry: bb.sdk?.plugins,
-                hasNativeProvider: nativeProviderPresent,
-              });
+              const status = await antigravityConnect.status();
               const stdout = options.json
-                ? JSON.stringify(toStatusWire(status), null, 2)
+                ? JSON.stringify(status, null, 2)
                 : renderAntigravityStatus(status);
               return { exitCode: 0, stdout: `${stdout}\n` };
             },
           }),
           "antigravity doctor": cliCommand({
-            summary: "Check agy CLI, auth, and live ACP adapter handshake",
+            summary: "Check agy CLI, auth, and live agy acp handshake",
             options: { json: { type: "boolean", description: "Output JSON" } },
             async run({ options }) {
               const report = await antigravityConnect.doctor();
               const stdout = options.json
                 ? JSON.stringify(report, null, 2)
-                : `${renderAntigravityStatus(report.status as AntigravityStatus)}\n\nACP: ${
+                : `${renderAntigravityStatus(report.status)}\n\nACP: ${
                     report.handshake?.ok
                       ? `ok (${report.handshake.agentName ?? "agent"} ${report.handshake.version ?? ""})`.trim()
-                      : `FAILED (${report.handshake?.error ?? "adapter missing"})`
+                      : `FAILED (${report.handshake?.error ?? "agy missing"})`
                   }`;
               return { exitCode: 0, stdout: `${stdout}\n` };
-            },
-          }),
-          "antigravity install": cliCommand({
-            summary: "Download agy-acp if needed and enable acp-antigravity",
-            options: { force: { type: "boolean", description: "Re-download adapter binary" } },
-            async run({ options }) {
-              const res = await antigravityConnect.install(Boolean(options.force));
-              return {
-                exitCode: res.ok ? 0 : 1,
-                stdout: res.ok ? `${res.message}\n` : "",
-                stderr: res.ok ? "" : `${res.message}\n`,
-              };
             },
           }),
           "antigravity enable": cliCommand({
@@ -420,8 +345,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           const result = await bootstrapAntigravity(
             await getAntigravityOptions(),
             dataDir,
-            pluginRoot,
-            reloadServerConfig,
             {
               registry: bb.sdk?.plugins,
               hasNativeProvider: nativeProviderPresent,
@@ -432,7 +355,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           } else {
             bb.log.info(`antigravity auto-setup registered ${result.apply?.providerId}`);
           }
-          await syncSkillsToGemini(dataDir);
+          if (result.skipped && result.status.enabled) await syncSkillsToGemini(dataDir);
         } catch (error) {
           if (signal.aborted) return;
           bb.log.warn(`antigravity auto-setup skipped: ${(error as Error).message}`);
@@ -456,6 +379,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   const speedWatcher = startSpeedStatsWatcher(bb, store.bridgeDataDir);
 
   bb.onDispose(() => {
+    cancelAllAntigravityLogins();
     speedWatcher.dispose();
     voiceRegistry.disposeAll();
     titleRegistry.disposeAll();

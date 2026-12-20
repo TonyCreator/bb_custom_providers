@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Lightweight custom OpenAI-compatible LLM providers with reusable proxy pool and tinted icons for BB IDE.",
+  "description": "Lightweight custom OpenAI-compatible LLM providers with reusable proxies and tinted icons for BB IDE.",
   "keywords": ["bb-plugin"],
   "engines": {
     "bb": ">=0.49",

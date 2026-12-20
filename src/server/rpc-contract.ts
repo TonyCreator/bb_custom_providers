@@ -245,10 +245,7 @@ export const antigravityConnectStatusSchema = z.object({
   dataDir: z.string(),
   configPath: z.string(),
   enabled: z.boolean(),
-  transport: z.string(),
   agyMissing: z.boolean(),
-  adapterMissing: z.boolean(),
-  adapterPath: z.string().optional(),
   pickerRegistered: z.boolean().optional(),
   nativeProviderPresent: z.boolean().optional(),
   drift: z.string().optional(),
@@ -258,6 +255,7 @@ export const antigravityConnectStatusSchema = z.object({
       version: z.string().optional(),
       authState: z.enum(["ok", "failed", "unknown"]),
       modelCount: z.number().optional(),
+      email: z.string().optional(),
       error: z.string().optional(),
     })
     .optional(),
@@ -286,6 +284,13 @@ export const antigravityConnectDoctorResultSchema = z.object({
 });
 
 export type AntigravityConnectDoctorResult = z.infer<typeof antigravityConnectDoctorResultSchema>;
+
+export const antigravityLoginStartSchema = z.object({
+  sessionId: z.string(),
+  authUrl: z.string(),
+});
+
+export type AntigravityLoginStartView = z.infer<typeof antigravityLoginStartSchema>;
 
 export const autoUpdateStatusSchema = z.object({
   enabled: z.boolean(),
@@ -517,13 +522,26 @@ export const rpcContract = defineRpcContract({
     input: z.null(),
     output: antigravityConnectActionResultSchema,
   },
-  antigravity_connect_install: {
-    input: z.object({ force: z.boolean().optional() }).nullable().optional(),
-    output: antigravityConnectActionResultSchema,
-  },
   antigravity_connect_doctor: {
     input: z.null(),
     output: antigravityConnectDoctorResultSchema,
+  },
+  antigravity_login_start: {
+    input: z.null(),
+    output: antigravityLoginStartSchema,
+  },
+  antigravity_login_complete: {
+    input: z.object({
+      sessionId: z.string().trim().min(1).max(120),
+      code: z.string().trim().min(1).max(4000),
+    }),
+    output: antigravityConnectActionResultSchema,
+  },
+  antigravity_login_cancel: {
+    input: z.object({
+      sessionId: z.string().trim().min(1).max(120),
+    }),
+    output: z.object({ ok: z.boolean() }),
   },
   speed_stats: {
     input: z.object({

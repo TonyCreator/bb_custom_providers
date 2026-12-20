@@ -1,207 +1,57 @@
-// TypeScript | src/server/antigravity/connect.ts | Antigravity ACP setup, status, doctor, shim/logo installation, and Gemini skill sync
+// TypeScript | src/server/antigravity/connect.ts | Single-account official agy CLI setup, status, doctor, and Gemini skill sync
 
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { installAdapter, type AdapterInstallResult } from "./adapter-install.ts";
 import {
   type CustomAcpAgent,
-  type RawConfig,
-  findAgent,
+  isExecutable,
   readConfig,
   removeAgent,
   resolveConfigPath,
   toProviderId,
-  upsertAgent,
   writeConfig,
 } from "./config.ts";
 import {
-  type AgyProbe,
-  buildLaunchPath,
-  findExecutable,
+  ANTIGRAVITY_DIRECT_ENV,
+  AGY_BINARIES,
   findFirstExecutable,
-  findNode,
-  probeAdapterHandshake,
   probeAgy,
+  probeOfficialAcpHandshake,
+  type AcpHandshakeResult,
+  type AgyProbe,
 } from "./discover.ts";
 import {
-  type PluginSettingsClient,
-  customAgentsHas,
+  findCustomAgent,
   readProviderAcpAgents,
-  removeProviderAcpAgent,
-  upsertProviderAcpAgent,
+  removeCustomAgents,
+  upsertCustomAgent,
+  writeProviderAcpAgents,
+  type PluginSettingsClient,
 } from "./provider-acp-agents.ts";
 
-export const AGY_BINARIES =
-  process.platform === "win32" ? (["agy.exe", "agy.cmd", "agy"] as const) : (["agy"] as const);
-export const ADAPTER_BINARIES =
-  process.platform === "win32"
-    ? (["agy-acp.exe", "agy-acp", "agy-agent-acp.exe", "agy-agent-acp"] as const)
-    : (["agy-acp", "agy-agent-acp"] as const);
-export const ADAPTER_INSTALL_HINT =
-  "Плагин автоматически скачивает agy-acp в ~/.local/bin при подключении (источник: github.com/shubzkothekar/antigravity-acp).";
-export const LOGO_FILE_NAME = "antigravity-acp.svg";
-export const SHIM_FILE_NAME = "antigravity-acp-shim.mjs";
+export const OFFICIAL_PROVIDER_ID = "acp-antigravity";
+export const LEGACY_AGENT_IDS = ["antigravity-native"] as const;
+export const OFFICIAL_AGENT_ARGS = ["acp"] as const;
+export const OFFICIAL_PERMISSION_FULL = ["--dangerously-skip-permissions"] as const;
 
-export type Transport = "connect" | "cli";
+const ALLOWED_ENTRY_KEYS = new Set([
+  "id",
+  "displayName",
+  "command",
+  "args",
+  "env",
+  "dialect",
+  "permissionCli",
+  "supportsManualCompaction",
+  "providerUsage",
+]);
 
 export interface AntigravityConnectOptions {
   agentId: string;
   displayName: string;
-  transport: Transport;
+  /** Empty means auto-detect. */
   agyCommand: string;
-  adapterCommand: string;
-  compatibilityShim: boolean;
-  autoContinue: boolean;
-  clearProxyEnv: boolean;
-}
-
-export interface ResolvedExecutables {
-  agyPath?: string;
-  adapterPath?: string;
-  nodePath?: string;
-  launchEnv: Record<string, string>;
-}
-
-export async function resolveExecutables(
-  options: AntigravityConnectOptions,
-  env: NodeJS.ProcessEnv = process.env,
-  home: string = os.homedir(),
-): Promise<ResolvedExecutables> {
-  const [foundAgy, foundAdapter, foundNode] = await Promise.all([
-    options.agyCommand.trim() ? undefined : findFirstExecutable(AGY_BINARIES, env, home),
-    options.adapterCommand.trim() ? undefined : findFirstExecutable(ADAPTER_BINARIES, env, home),
-    options.compatibilityShim ? findNode(env, home) : undefined,
-  ]);
-  const agyPath = options.agyCommand.trim() || foundAgy;
-  const adapterPath = options.adapterCommand.trim() || foundAdapter;
-
-  const launchEnv: Record<string, string> = {
-    AGY_ACP_TRANSPORT: options.transport,
-    AGY_ACP_AUTO_CONTINUE: options.autoContinue === false ? "0" : "1",
-    AGY_ACP_CLEAR_PROXY: options.clearProxyEnv ? "1" : "0",
-    AGY_EXTRA_ARGS: "--print-timeout 60m",
-  };
-  if (agyPath && adapterPath) {
-    launchEnv.PATH = buildLaunchPath(agyPath, adapterPath, home, env);
-    launchEnv.AGY_BIN = agyPath;
-  } else if (agyPath) {
-    launchEnv.AGY_BIN = agyPath;
-  }
-
-  return {
-    ...(agyPath ? { agyPath } : {}),
-    ...(adapterPath ? { adapterPath } : {}),
-    ...(foundNode ? { nodePath: foundNode } : {}),
-    launchEnv,
-  };
-}
-
-export function buildLaunchCommand(
-  options: AntigravityConnectOptions,
-  resolved: ResolvedExecutables,
-  shimPath: string | undefined,
-): { command: string; args: string[] } {
-  const adapterPath = resolved.adapterPath ?? "";
-  if (!options.compatibilityShim) {
-    return { command: adapterPath, args: [] };
-  }
-  if (!shimPath) {
-    throw new Error("compatibilityShim is on but the shim is not installed.");
-  }
-  // Invoke via Node binary explicitly so `.mjs` launches reliably on Windows and macOS alike.
-  return {
-    command: resolved.nodePath || "node",
-    args: [shimPath, adapterPath],
-  };
-}
-
-export function buildAgentEntry(
-  options: AntigravityConnectOptions,
-  resolved: ResolvedExecutables,
-  shimPath: string | undefined,
-  logoFileName?: string,
-): CustomAcpAgent {
-  if (!resolved.adapterPath) {
-    throw new Error(
-      `Could not find an ACP adapter (${ADAPTER_BINARIES.join(" or ")}). ${ADAPTER_INSTALL_HINT}`,
-    );
-  }
-  if (!resolved.agyPath) {
-    throw new Error(
-      "Could not find the agy CLI. Install Google Antigravity CLI and sign in, or set agyCommand in plugin settings.",
-    );
-  }
-
-  const launch = buildLaunchCommand(options, resolved, shimPath);
-
-  return {
-    id: options.agentId,
-    displayName: options.displayName,
-    command: launch.command,
-    args: launch.args,
-    env: resolved.launchEnv,
-    nativeSkillRoots: {
-      user: [
-        { path: ".gemini/skills", recursive: true },
-        { path: ".agents/skills", recursive: true },
-      ],
-      project: [{ path: ".agents/skills", recursive: true, ancestors: true }],
-    },
-    ...(logoFileName ? { logo: logoFileName } : {}),
-  };
-}
-
-async function copyAsset(
-  pluginRoot: string,
-  relativePath: string,
-  destination: string,
-): Promise<boolean> {
-  const candidates = [
-    pluginRoot,
-    path.join(pluginRoot, ".."),
-    path.join(pluginRoot, "..", ".."),
-    path.join(pluginRoot, "..", "..", ".."),
-  ];
-  for (const root of candidates) {
-    try {
-      await fs.copyFile(path.join(root, relativePath), destination);
-      return true;
-    } catch {
-      continue;
-    }
-  }
-  return false;
-}
-
-export async function installLogo(
-  dataDir: string,
-  pluginRoot: string,
-): Promise<string | undefined> {
-  const destination = path.join(dataDir, LOGO_FILE_NAME);
-  const copied = await copyAsset(pluginRoot, path.join("icons", "antigravity.svg"), destination);
-  return copied ? LOGO_FILE_NAME : undefined;
-}
-
-export async function installShim(
-  dataDir: string,
-  pluginRoot: string,
-): Promise<string> {
-  await fs.mkdir(dataDir, { recursive: true });
-  const destination = path.join(dataDir, SHIM_FILE_NAME);
-  const copied = await copyAsset(pluginRoot, path.join("shim", "acp-normalize.mjs"), destination);
-  if (!copied) {
-    throw new Error(`Could not install the ACP compatibility shim into ${destination}.`);
-  }
-  const policyCopied = await copyAsset(
-    pluginRoot,
-    path.join("shim", "continue-policy.mjs"),
-    path.join(dataDir, "continue-policy.mjs"),
-  );
-  if (!policyCopied) {
-    throw new Error(`Could not install continue-policy.mjs next to ${destination}.`);
-  }
-  return destination;
 }
 
 export interface AntigravityStatus {
@@ -209,15 +59,12 @@ export interface AntigravityStatus {
   dataDir: string;
   configPath: string;
   enabled: boolean;
-  transport: Transport;
-  agy?: AgyProbe;
   agyMissing: boolean;
-  adapterPath?: string;
-  adapterMissing: boolean;
   pickerRegistered?: boolean;
   nativeProviderPresent?: boolean;
-  entry?: CustomAcpAgent;
   drift?: string;
+  agy?: AgyProbe;
+  entry?: CustomAcpAgent;
 }
 
 export interface EnableContext {
@@ -225,21 +72,85 @@ export interface EnableContext {
   hasNativeProvider?: boolean;
 }
 
-function registeredAdapterFromEntry(entry: CustomAcpAgent): string | undefined {
-  if (entry.args && entry.args.length >= 2 && entry.args[0]?.includes(SHIM_FILE_NAME)) {
-    return entry.args[1];
+export async function resolveAgyPath(
+  options: AntigravityConnectOptions,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = os.homedir(),
+): Promise<string | undefined> {
+  const configured = options.agyCommand.trim();
+  if (configured) {
+    if (!path.isAbsolute(configured) || !/^agy(?:\.exe)?$/i.test(path.basename(configured))) {
+      throw new Error("Укажите абсолютный путь к официальному agy или agy.exe.");
+    }
+    return await isExecutable(configured) ? configured : undefined;
   }
-  if (entry.command.includes(SHIM_FILE_NAME)) {
-    return entry.args?.[0];
-  }
-  return entry.command;
+  return findFirstExecutable(AGY_BINARIES, env, home);
 }
 
-function isShimRegistered(entry: CustomAcpAgent): boolean {
-  return (
-    entry.command.includes(SHIM_FILE_NAME) ||
-    Boolean(entry.args?.some((arg) => arg.includes(SHIM_FILE_NAME)))
-  );
+/** Official ACP entry: `agy acp` in the real HOME with proxy routing cleared. */
+export function buildOfficialAgentEntry(
+  agyPath: string,
+  options: AntigravityConnectOptions,
+): CustomAcpAgent {
+  return {
+    id: options.agentId,
+    displayName: options.displayName,
+    command: agyPath,
+    args: [...OFFICIAL_AGENT_ARGS],
+    env: { ...ANTIGRAVITY_DIRECT_ENV },
+    dialect: "antigravity",
+    providerUsage: true,
+    supportsManualCompaction: true,
+    permissionCli: {
+      full: [...OFFICIAL_PERMISSION_FULL],
+      insertAfterArgs: 1,
+    },
+  };
+}
+
+function unexpectedEntryKeys(raw: unknown): string[] {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return [];
+  return Object.keys(raw as Record<string, unknown>).filter((key) => !ALLOWED_ENTRY_KEYS.has(key));
+}
+
+/** Describes why a provider-acp entry does not match the single-account official launch. */
+export function describeOfficialDrift(raw: unknown, agyPath: string): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "object" || Array.isArray(raw)) return "запись customAgents имеет неверный формат";
+  const entry = raw as Record<string, unknown>;
+  const parts: string[] = [];
+  const extra = unexpectedEntryKeys(raw);
+  if (extra.length > 0) parts.push(`лишние поля: ${extra.join(", ")}`);
+  if (entry.command !== agyPath) {
+    parts.push(`команда ${String(entry.command ?? "не задана")} вместо ${agyPath}`);
+  }
+  const args = Array.isArray(entry.args) ? entry.args : [];
+  if (args.length !== OFFICIAL_AGENT_ARGS.length || args[0] !== OFFICIAL_AGENT_ARGS[0]) {
+    parts.push("аргументы должны быть [acp]");
+  }
+  if (entry.dialect !== "antigravity") parts.push("dialect не antigravity");
+  const env = entry.env as Record<string, unknown> | undefined;
+  for (const key of Object.keys(ANTIGRAVITY_DIRECT_ENV)) {
+    if (env?.[key] !== "") parts.push(`env.${key} не очищен`);
+  }
+  if (env && Object.keys(env).some((key) => !Object.hasOwn(ANTIGRAVITY_DIRECT_ENV, key))) {
+    parts.push("лишние переменные окружения");
+  }
+  if (entry.providerUsage !== true) parts.push("providerUsage выключен");
+  if (entry.supportsManualCompaction !== true) parts.push("supportsManualCompaction выключен");
+  const permissionCli = entry.permissionCli;
+  const full =
+    permissionCli && typeof permissionCli === "object" && !Array.isArray(permissionCli)
+      ? (permissionCli as { full?: unknown }).full
+      : undefined;
+  if (
+    !Array.isArray(full) ||
+    full.length !== 1 || full[0] !== OFFICIAL_PERMISSION_FULL[0] ||
+    (permissionCli as { insertAfterArgs?: unknown }).insertAfterArgs !== 1
+  ) {
+    parts.push("permissionCli не совпадает с официальным ACP");
+  }
+  return parts.length > 0 ? parts.join("; ") : undefined;
 }
 
 export async function readAntigravityStatus(
@@ -249,72 +160,55 @@ export async function readAntigravityStatus(
     probeAuth = true,
     registry,
     hasNativeProvider,
-  }: { probeAuth?: boolean; registry?: PluginSettingsClient; hasNativeProvider?: boolean } = {},
+  }: {
+    probeAuth?: boolean;
+    registry?: PluginSettingsClient;
+    hasNativeProvider?: boolean;
+  } = {},
 ): Promise<AntigravityStatus> {
+  const agyPath = await resolveAgyPath(options);
   const configPath = resolveConfigPath(dataDir);
-  const config = await readConfig(configPath);
-  const entry = findAgent(config, options.agentId);
-  const resolved = await resolveExecutables(options);
-
-  let pickerRegistered: boolean | undefined;
-  if (registry) {
-    try {
-      const agents = await readProviderAcpAgents(registry);
-      pickerRegistered = customAgentsHas(agents, options.agentId);
-    } catch {
-      pickerRegistered = false;
-    }
-  }
-
   const status: AntigravityStatus = {
     providerId: toProviderId(options.agentId),
     dataDir,
     configPath,
-    enabled: entry !== undefined || pickerRegistered === true,
-    transport: options.transport,
-    agyMissing: resolved.agyPath === undefined,
-    adapterMissing: resolved.adapterPath === undefined,
-    ...(pickerRegistered !== undefined ? { pickerRegistered } : {}),
+    enabled: false,
+    agyMissing: agyPath === undefined,
     ...(hasNativeProvider !== undefined ? { nativeProviderPresent: hasNativeProvider } : {}),
-    ...(resolved.adapterPath ? { adapterPath: resolved.adapterPath } : {}),
-    ...(entry ? { entry } : {}),
   };
 
-  if (resolved.agyPath && probeAuth) {
-    status.agy = await probeAgy(resolved.agyPath);
-  } else if (resolved.agyPath) {
-    status.agy = { path: resolved.agyPath, authState: "unknown" };
+  if (agyPath) {
+    status.agy = probeAuth
+      ? await probeAgy(agyPath)
+      : { path: agyPath, authState: "unknown" };
   }
 
-  if (entry) {
-    const drift: string[] = [];
-    const registeredAdapter = registeredAdapterFromEntry(entry);
-    if (resolved.adapterPath && registeredAdapter !== resolved.adapterPath) {
-      drift.push(
-        `registered adapter is ${registeredAdapter ?? "unset"}, resolved adapter is ${resolved.adapterPath}`,
-      );
-    }
-    const shimRegistered = isShimRegistered(entry);
-    if (shimRegistered !== options.compatibilityShim) {
-      drift.push(
-        `compatibility shim is ${shimRegistered ? "registered" : "absent"}, setting is ${options.compatibilityShim}`,
-      );
-    }
-    if (entry.env?.AGY_BIN !== resolved.agyPath) {
-      drift.push(
-        `registered AGY_BIN is ${entry.env?.AGY_BIN ?? "unset"}, resolved agy is ${resolved.agyPath ?? "missing"}`,
-      );
-    }
-    if (entry.env?.AGY_ACP_TRANSPORT !== options.transport) {
-      drift.push(
-        `transport is ${entry.env?.AGY_ACP_TRANSPORT ?? "unset"}, setting is ${options.transport}`,
-      );
-    }
-    if (entry.displayName !== options.displayName) {
-      drift.push(`displayName is ${entry.displayName}, setting is ${options.displayName}`);
-    }
-    if (drift.length > 0) {
-      status.drift = drift.join("; ");
+  if (registry) {
+    try {
+      const agents = await readProviderAcpAgents(registry);
+      const raw = findCustomAgent(agents, options.agentId);
+      status.pickerRegistered = raw !== undefined;
+      const drift: string[] = [];
+      if (!agyPath) drift.push("agy CLI не найден");
+      if (agents.length - removeCustomAgents(agents, [options.agentId]).length > 1) {
+        drift.push("повторная запись Antigravity");
+      }
+      if (raw !== undefined) {
+        const entryDrift = describeOfficialDrift(raw, agyPath ?? "");
+        if (entryDrift) drift.push(entryDrift);
+      }
+      for (const legacyId of LEGACY_AGENT_IDS) {
+        if (findCustomAgent(agents, legacyId) !== undefined) {
+          drift.push(`устаревшая запись ${legacyId}`);
+        }
+      }
+      if (raw !== undefined && agyPath && drift.length === 0) {
+        status.enabled = true;
+        status.entry = raw as CustomAcpAgent;
+      }
+      if (drift.length > 0) status.drift = drift.join("; ");
+    } catch {
+      status.pickerRegistered = false;
     }
   }
 
@@ -325,28 +219,155 @@ export interface ApplyResult {
   providerId: string;
   configPath: string;
   entry: CustomAcpAgent;
-  reloaded: boolean;
-  reloadError?: string;
-  adapterInstall?: AdapterInstallResult;
   pickerWrote?: boolean;
+  reloaded: boolean;
 }
 
-async function resolveOrInstallAdapter(
-  options: AntigravityConnectOptions,
-): Promise<{ resolved: ResolvedExecutables; adapterInstall?: AdapterInstallResult }> {
-  let resolved = await resolveExecutables(options);
-  if (resolved.adapterPath || options.adapterCommand.trim()) {
-    return { resolved };
+async function cleanupLegacyConfig(dataDir: string, agentId: string): Promise<boolean> {
+  const configPath = resolveConfigPath(dataDir);
+  const config = await readConfig(configPath);
+  let next = config;
+  for (const id of [agentId, ...LEGACY_AGENT_IDS]) {
+    next = removeAgent(next, id);
   }
-  const adapterInstall = await installAdapter();
-  resolved = await resolveExecutables(options);
-  if (!resolved.adapterPath) {
-    resolved = {
-      ...resolved,
-      adapterPath: adapterInstall.path,
+  if (next !== config) {
+    await writeConfig(configPath, next);
+    return true;
+  }
+  return false;
+}
+
+export async function enableAntigravity(
+  options: AntigravityConnectOptions,
+  dataDir: string,
+  context: EnableContext = {},
+): Promise<ApplyResult> {
+  const agyPath = await resolveAgyPath(options);
+  if (!agyPath) {
+    throw new Error(
+      "Не найден agy CLI. Установите Google Antigravity CLI и выполните вход через agy login.",
+    );
+  }
+  const entry = buildOfficialAgentEntry(agyPath, options);
+  const configPath = resolveConfigPath(dataDir);
+
+  await syncSkillsToGemini(dataDir);
+  await cleanupLegacyConfig(dataDir, options.agentId);
+
+  let pickerWrote: boolean | undefined;
+  if (context.registry) {
+    const agents = await readProviderAcpAgents(context.registry);
+    let next = removeCustomAgents(agents, [options.agentId, ...LEGACY_AGENT_IDS]);
+    next = upsertCustomAgent(next, entry);
+    const changed = JSON.stringify(agents) !== JSON.stringify(next);
+    if (changed) {
+      await writeProviderAcpAgents(context.registry, next);
+    }
+    pickerWrote = changed;
+  }
+
+  return {
+    providerId: toProviderId(options.agentId),
+    configPath,
+    entry,
+    ...(pickerWrote !== undefined ? { pickerWrote } : {}),
+    reloaded: false,
+  };
+}
+
+export async function disableAntigravity(
+  options: AntigravityConnectOptions,
+  dataDir: string,
+  context: EnableContext = {},
+): Promise<{
+  removed: boolean;
+  pickerRemoved?: boolean;
+  configPath: string;
+  reloaded: boolean;
+}> {
+  const configPath = resolveConfigPath(dataDir);
+  const configRemoved = await cleanupLegacyConfig(dataDir, options.agentId);
+
+  let pickerRemoved: boolean | undefined;
+  if (context.registry) {
+    const agents = await readProviderAcpAgents(context.registry);
+    const next = removeCustomAgents(agents, [options.agentId, ...LEGACY_AGENT_IDS]);
+    const changed = JSON.stringify(agents) !== JSON.stringify(next);
+    if (changed) {
+      await writeProviderAcpAgents(context.registry, next);
+    }
+    pickerRemoved = changed;
+  }
+
+  return {
+    removed: configRemoved || pickerRemoved === true,
+    ...(pickerRemoved !== undefined ? { pickerRemoved } : {}),
+    configPath,
+    reloaded: false,
+  };
+}
+
+export interface BootstrapResult {
+  skipped: boolean;
+  reason?: string;
+  apply?: ApplyResult;
+  status: AntigravityStatus;
+}
+
+export async function bootstrapAntigravity(
+  options: AntigravityConnectOptions,
+  dataDir: string,
+  context: EnableContext = {},
+): Promise<BootstrapResult> {
+  const status = await readAntigravityStatus(options, dataDir, {
+    probeAuth: false,
+    registry: context.registry,
+    hasNativeProvider: context.hasNativeProvider,
+  });
+
+  if (status.agyMissing) {
+    return {
+      skipped: true,
+      reason: "agy CLI не найден. Установите Google Antigravity CLI и выполните вход.",
+      status,
     };
   }
-  return { resolved, adapterInstall };
+
+  if (status.enabled && !status.drift) {
+    await cleanupLegacyConfig(dataDir, options.agentId);
+    return { skipped: true, reason: "already registered", status };
+  }
+
+  const apply = await enableAntigravity(options, dataDir, context);
+  return {
+    skipped: false,
+    apply,
+    status: await readAntigravityStatus(options, dataDir, {
+      probeAuth: false,
+      registry: context.registry,
+      hasNativeProvider: context.hasNativeProvider,
+    }),
+  };
+}
+
+export interface DoctorReport {
+  status: AntigravityStatus;
+  handshake?: AcpHandshakeResult;
+}
+
+export async function doctorAntigravity(
+  options: AntigravityConnectOptions,
+  dataDir: string,
+  context: EnableContext = {},
+): Promise<DoctorReport> {
+  const status = await readAntigravityStatus(options, dataDir, {
+    probeAuth: true,
+    registry: context.registry,
+    hasNativeProvider: context.hasNativeProvider,
+  });
+  if (!status.agy) return { status };
+  const handshake = await probeOfficialAcpHandshake(status.agy.path);
+  return { status, handshake };
 }
 
 export async function syncSkillsToGemini(dataDir: string): Promise<number> {
@@ -377,11 +398,10 @@ export async function syncSkillsToGemini(dataDir: string): Promise<number> {
             }
           }
         }
-        await fs.rm(geminiSkillsDir, { recursive: true, force: true });
-      } else {
-        await fs.unlink(geminiSkillsDir);
+        // Never delete conflicting skills or user files to make room for a link.
+        await fs.rmdir(geminiSkillsDir);
+        await fs.symlink(geminiConfigSkillsDir, geminiSkillsDir, symlinkType);
       }
-      await fs.symlink(geminiConfigSkillsDir, geminiSkillsDir, symlinkType);
     }
   } catch {
     try {
@@ -473,177 +493,3 @@ export async function syncSkillsToGemini(dataDir: string): Promise<number> {
 
   return synced;
 }
-
-async function tryReload(
-  reload: () => Promise<void>,
-): Promise<{ reloaded: boolean; reloadError?: string }> {
-  try {
-    await reload();
-    return { reloaded: true };
-  } catch (error) {
-    return { reloaded: false, reloadError: (error as Error).message };
-  }
-}
-
-export async function enableAntigravity(
-  options: AntigravityConnectOptions,
-  dataDir: string,
-  pluginRoot: string,
-  reload: () => Promise<void>,
-  context: EnableContext = {},
-): Promise<ApplyResult> {
-  const { resolved, adapterInstall } = await resolveOrInstallAdapter(options);
-  const shimPath = options.compatibilityShim
-    ? await installShim(dataDir, pluginRoot)
-    : undefined;
-  const logo = await installLogo(dataDir, pluginRoot);
-  const entry = buildAgentEntry(options, resolved, shimPath, logo);
-
-  await syncSkillsToGemini(dataDir);
-
-  const configPath = resolveConfigPath(dataDir);
-  const config = await readConfig(configPath);
-  await writeConfig(configPath, upsertAgent(config, entry));
-
-  let pickerWrote: boolean | undefined;
-  if (context.registry) {
-    const result = await upsertProviderAcpAgent(context.registry, entry);
-    pickerWrote = result.wrote;
-  }
-
-  const { reloaded, reloadError } = await tryReload(reload);
-  return {
-    providerId: toProviderId(options.agentId),
-    configPath,
-    entry,
-    reloaded,
-    ...(reloadError ? { reloadError } : {}),
-    ...(adapterInstall ? { adapterInstall } : {}),
-    ...(pickerWrote !== undefined ? { pickerWrote } : {}),
-  };
-}
-
-export async function disableAntigravity(
-  options: AntigravityConnectOptions,
-  dataDir: string,
-  reload: () => Promise<void>,
-  context: EnableContext = {},
-): Promise<{
-  removed: boolean;
-  pickerRemoved?: boolean;
-  configPath: string;
-  reloaded: boolean;
-  reloadError?: string;
-}> {
-  const configPath = resolveConfigPath(dataDir);
-  const config = await readConfig(configPath);
-  const next: RawConfig = removeAgent(config, options.agentId);
-
-  const removed = next !== config;
-  if (removed) {
-    await writeConfig(configPath, next);
-  }
-
-  let pickerRemoved: boolean | undefined;
-  if (context.registry) {
-    const result = await removeProviderAcpAgent(context.registry, options.agentId);
-    pickerRemoved = result.removed;
-  }
-
-  const changed = removed || pickerRemoved === true;
-  const { reloaded, reloadError } = changed
-    ? await tryReload(reload)
-    : { reloaded: false, reloadError: undefined };
-  return {
-    removed: changed,
-    ...(pickerRemoved !== undefined ? { pickerRemoved } : {}),
-    configPath,
-    reloaded,
-    ...(reloadError ? { reloadError } : {}),
-  };
-}
-
-export interface BootstrapResult {
-  skipped: boolean;
-  reason?: string;
-  apply?: ApplyResult;
-  status: AntigravityStatus;
-}
-
-export async function bootstrapAntigravity(
-  options: AntigravityConnectOptions,
-  dataDir: string,
-  pluginRoot: string,
-  reload: () => Promise<void>,
-  context: EnableContext = {},
-): Promise<BootstrapResult> {
-  const status = await readAntigravityStatus(options, dataDir, {
-    probeAuth: false,
-    registry: context.registry,
-    hasNativeProvider: context.hasNativeProvider,
-  });
-
-  // Never override BB's built-in acp-antigravity unless custom-providers already manages it.
-  if (context.hasNativeProvider && !status.enabled) {
-    return { skipped: true, reason: "already provided natively by BB", status };
-  }
-
-  if (status.agyMissing) {
-    return {
-      skipped: true,
-      reason: "agy CLI is missing. Install Google Antigravity CLI and sign in, or configure agy path in Custom Providers.",
-      status,
-    };
-  }
-
-  if (status.enabled && !status.drift && status.pickerRegistered !== false) {
-    if (options.compatibilityShim) {
-      await installShim(dataDir, pluginRoot);
-    }
-    return { skipped: true, reason: "already registered", status };
-  }
-
-  const apply = await enableAntigravity(options, dataDir, pluginRoot, reload, context);
-  return {
-    skipped: false,
-    apply,
-    status: await readAntigravityStatus(options, dataDir, {
-      probeAuth: false,
-      registry: context.registry,
-      hasNativeProvider: context.hasNativeProvider,
-    }),
-  };
-}
-
-export interface DoctorReport {
-  status: AntigravityStatus;
-  handshake?: { ok: boolean; agentName?: string; version?: string; error?: string };
-}
-
-export async function doctorAntigravity(
-  options: AntigravityConnectOptions,
-  dataDir: string,
-  pluginRoot: string,
-  context: EnableContext = {},
-): Promise<DoctorReport> {
-  const status = await readAntigravityStatus(options, dataDir, {
-    registry: context.registry,
-    hasNativeProvider: context.hasNativeProvider,
-  });
-  const resolved = await resolveExecutables(options);
-  if (!resolved.adapterPath) {
-    return { status };
-  }
-  const shimPath = options.compatibilityShim
-    ? await installShim(dataDir, pluginRoot)
-    : undefined;
-  const launch = buildLaunchCommand(options, resolved, shimPath);
-  const handshake = await probeAdapterHandshake(
-    launch.command,
-    launch.args,
-    resolved.launchEnv,
-  );
-  return { status, handshake };
-}
-
-export { findExecutable, findFirstExecutable };
