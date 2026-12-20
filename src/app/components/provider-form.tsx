@@ -831,7 +831,7 @@ export function ProviderForm({
           </CollapsibleSection>
 
           <CollapsibleSection
-            title="Заголовки тредов и коммитов (LLM)"
+            title="Заголовки тредов (BB AI services)"
             summary={titleSummary}
           >
             <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
@@ -843,7 +843,7 @@ export function ProviderForm({
                 placeholder="Например, deepseek-v4.1-flash"
                 className="min-w-0 sm:col-span-2"
                 mono
-                hint="Регистрирует провайдер в Settings → AI services для заголовков тредов и сообщений коммитов."
+                hint="Провайдер виден в Settings → AI services → Thread titles. Пусто — берётся модель по умолчанию или первая из каталога."
               />
             </div>
           </CollapsibleSection>

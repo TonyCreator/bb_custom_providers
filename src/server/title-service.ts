@@ -18,6 +18,19 @@ export function titleServiceId(providerId: string): string {
 }
 
 /**
+ * Model that answers thread titles for one provider: the explicit title model,
+ * then the provider default model, then the first discovered model.
+ */
+export function resolveTitleModel(provider: StoredProviderConfig): string | null {
+  const explicit = provider.titleModel?.trim();
+  if (explicit) return explicit;
+  const fallback = provider.defaultModel?.trim();
+  if (fallback) return fallback;
+  const discovered = provider.verification.cachedModels?.[0]?.trim();
+  return discovered ? discovered : null;
+}
+
+/**
  * Manages BB `experimental_aiServices` text registrations backed by custom
  * providers that define `titleModel`. The service answers thread titles and
  * commit messages.
@@ -69,8 +82,8 @@ export class TitleServiceManager {
     if (!current.enabled) {
       return { ready: false, message: `Provider "${current.displayName}" is disabled` };
     }
-    if (!current.titleModel) {
-      return { ready: false, message: "Title model is not configured" };
+    if (resolveTitleModel(current) === null) {
+      return { ready: false, message: "No model is available for thread titles" };
     }
     if (current.proxyId) {
       const proxy = this.store.getProxy(current.proxyId);
@@ -91,11 +104,12 @@ export class TitleServiceManager {
     this.disposeProvider(provider.id);
 
     const aiServices = this.getAiServicesApi();
-    if (!aiServices || !provider.enabled || !provider.titleModel) {
+    const model = resolveTitleModel(provider);
+    if (!aiServices || !provider.enabled || model === null) {
       return;
     }
 
-    const displayName = `${provider.displayName} (${provider.titleModel})`.slice(0, 64);
+    const displayName = `${provider.displayName} (${model})`.slice(0, 64);
 
     try {
       const handle = aiServices.register({
@@ -104,7 +118,8 @@ export class TitleServiceManager {
         status: async () => this.buildStatus(provider.id),
         complete: async (prompt, { signal }) => {
           const current = this.store.getProvider(provider.id);
-          if (!current || !current.enabled || !current.titleModel) {
+          const currentModel = current ? resolveTitleModel(current) : null;
+          if (!current || !current.enabled || currentModel === null) {
             throw new Error(`Title provider "${provider.displayName}" is unavailable.`);
           }
           const apiKey = this.store.getProviderApiKey(current.id);
@@ -117,7 +132,7 @@ export class TitleServiceManager {
             proxyUrl,
             apiMode: current.apiMode,
             clientProfile: current.clientProfile,
-            model: current.titleModel,
+            model: currentModel,
             messages: [
               { role: "system", content: TITLE_SYSTEM_PROMPT },
               { role: "user", content: prompt },
@@ -129,14 +144,14 @@ export class TitleServiceManager {
 
           const text = (result.text ?? "").trim();
           if (text.length === 0) {
-            throw new Error(`Model "${current.titleModel}" returned an empty title.`);
+            throw new Error(`Model "${currentModel}" returned an empty title.`);
           }
           return text;
         },
       });
 
       this.active.set(provider.id, {
-        titleModel: provider.titleModel,
+        titleModel: model,
         dispose: () => handle.dispose(),
       });
     } catch (err) {
@@ -149,7 +164,7 @@ export class TitleServiceManager {
   reconcileAll(providers: readonly StoredProviderConfig[]): void {
     this.disposeAll();
     for (const provider of providers) {
-      if (provider.enabled && provider.titleModel) {
+      if (provider.enabled && resolveTitleModel(provider) !== null) {
         this.syncProvider(provider);
       }
     }

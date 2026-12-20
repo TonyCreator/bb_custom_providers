@@ -48,7 +48,7 @@ type Selection =
   | { mode: "service"; pluginId: string; serviceId: string };
 
 describe("Title model AI service", () => {
-  it("registers a text service, answers titles with the chosen model, and selects it for thread-title", async () => {
+  it("registers a text service for every enabled provider, uses the default model, and honours an explicit title model", async () => {
     const tmp = makeTempDir();
     const calls: Array<{ model: string; system: string; user: string }> = [];
 
@@ -166,14 +166,13 @@ describe("Title model AI service", () => {
         baseUrl: `http://127.0.0.1:${mockApi.port}/v1`,
         apiKey: "sk-secret",
         defaultModel: "cheap-title",
-        titleModel: "cheap-title",
         enabled: true,
       })) as { provider: ProviderView };
 
-      assert.equal(created.provider.titleModel, "cheap-title");
+      assert.equal(created.provider.titleModel, null);
 
       const svc = registeredServices.get("cheap-test-text");
-      assert.ok(svc, "Expected a text AI service to be registered");
+      assert.ok(svc, "Expected a text AI service to be registered without a title model");
       assert.equal(svc.displayName, "CheapVibeCode Test (cheap-title)");
       assert.deepEqual(await svc.status?.(), { ready: true });
 
@@ -185,17 +184,18 @@ describe("Title model AI service", () => {
       assert.equal(calls[0]!.model, "cheap-title");
       assert.match(calls[0]!.user, /You create concise titles/);
 
-      assert.deepEqual(threadTitleSelection, {
-        mode: "service",
-        pluginId: "custom-providers",
-        serviceId: "cheap-test-text",
-      });
+      // The plugin never rewrites the user's BB AI service choice.
+      assert.deepEqual(threadTitleSelection, { mode: "automatic" });
 
       await harness.callRpc("update_provider", { id: "cheap-test", titleModel: "cheap-title-v2" });
       assert.equal(
         registeredServices.get("cheap-test-text")?.displayName,
         "CheapVibeCode Test (cheap-title-v2)",
       );
+      await registeredServices.get("cheap-test-text")!.complete!("title please", {
+        signal: new AbortController().signal,
+      });
+      assert.equal(calls[1]!.model, "cheap-title-v2");
 
       await harness.callRpc("toggle_provider", { id: "cheap-test", enabled: false });
       assert.equal(registeredServices.has("cheap-test-text"), false);
