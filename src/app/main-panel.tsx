@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import type { ProviderFormSubmitData } from "./components/provider-form.tsx";
 import type { ProxyFormSubmitData } from "./components/proxy-form.tsx";
 import { AntigravityTab } from "./antigravity-tab.tsx";
+import { AutoUpdateSwitch } from "./components/auto-update-switch.tsx";
 import { ProvidersTab } from "./providers-tab.tsx";
 import { ProxiesTab } from "./proxies-tab.tsx";
 import {
@@ -23,6 +24,7 @@ import type {
   AntigravityConnectDoctorResult,
   AntigravityConnectStatusView,
   ApiMode,
+  AutoUpdateStatusView,
   ClientProfile,
   ColorPresetId,
   CustomProvidersRpcContract,
@@ -106,6 +108,8 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
   const [voiceState, setVoiceState] = useState<VoiceStateView | null>(null);
   const [antigravityStatus, setAntigravityStatus] =
     useState<AntigravityConnectStatusView | null>(null);
+  const [autoUpdate, setAutoUpdate] = useState<AutoUpdateStatusView | null>(null);
+  const [autoUpdateBusy, setAutoUpdateBusy] = useState(false);
   const [antigravityDoctor, setAntigravityDoctor] =
     useState<AntigravityConnectDoctorResult | null>(null);
   const [antigravityBusy, setAntigravityBusy] = useState(false);
@@ -119,14 +123,16 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
 
   const loadState = useCallback(async () => {
     try {
-      const [next, nextVoice, nextAgy] = await Promise.all([
+      const [next, nextVoice, nextAgy, nextAutoUpdate] = await Promise.all([
         rpc.call("get_state", null),
         rpc.call("get_voice_state", null).catch(() => null),
         rpc.call("antigravity_connect_status", null).catch(() => null),
+        rpc.call("auto_update_status", null).catch(() => null),
       ]);
       setState(next);
       if (nextVoice) setVoiceState(nextVoice);
       if (nextAgy) setAntigravityStatus(nextAgy);
+      if (nextAutoUpdate) setAutoUpdate(nextAutoUpdate);
       setLoadError(null);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
@@ -149,6 +155,26 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
     }
     prevConnectionRef.current = connectionState;
   }, [connectionState, loadState]);
+
+  const handleToggleAutoUpdate = async (enabled: boolean) => {
+    setAutoUpdateBusy(true);
+    try {
+      const next = await rpc.call("set_auto_update", { enabled });
+      setAutoUpdate(next);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAutoUpdateBusy(false);
+    }
+  };
+
+  const autoUpdateTitle = (() => {
+    const base = "Автообновление: проверка обновлений GitHub раз в сутки.";
+    if (!autoUpdate?.lastCheckedAt) return `${base} Проверок ещё не было.`;
+    const checked = new Date(autoUpdate.lastCheckedAt).toLocaleString("ru-RU");
+    const outcome = autoUpdate.lastMessage ? ` ${autoUpdate.lastMessage}` : "";
+    return `${base} Последняя проверка: ${checked}.${outcome}`;
+  })();
 
   const handleSelectTab = (tab: ActiveTab) => {
     if (embedded) {
@@ -437,7 +463,25 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
       {!embedded && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h1 className="text-lg font-semibold text-foreground">Custom Providers</h1>
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-lg font-semibold text-foreground">Custom Providers</h1>
+              <span className="inline-flex items-center gap-2" title={autoUpdateTitle}>
+                <AutoUpdateSwitch
+                  checked={autoUpdate?.enabled ?? false}
+                  onChange={(next) => void handleToggleAutoUpdate(next)}
+                  disabled={autoUpdateBusy || autoUpdate === null}
+                />
+                <span
+                  className={`text-xs ${
+                    autoUpdate?.enabled
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-muted-foreground"
+                  }`}
+                >
+                  Автообновление
+                </span>
+              </span>
+            </div>
             <p className="text-xs text-muted-foreground">
               Кастомные OpenAI-совместимые LLM-провайдеры и пул переиспользуемых прокси-серверов.
             </p>

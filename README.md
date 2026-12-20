@@ -36,6 +36,16 @@ bb plugin install . --yes
 
 All configuration and secrets are stored per-installation in BB's plugin `dataDir` (`secrets.json` with `0600` permissions); no local machine paths are hardcoded.
 
+## Auto-Update
+
+The **Auto-update** switch sits next to the **Custom Providers** heading. A gray switch means auto-update is off. A green switch means the plugin checks GitHub once a day at 04:00 server-local time and installs an update automatically: `git fetch`, reset or fast-forward, `npm install` when the manifest changed, `bb plugin build .`, and `bb plugin reload custom-providers`.
+
+- Enabling the switch runs one check immediately.
+- A bb-managed copy under `<dataDir>/plugins/custom-providers/` resets to `origin/main`; manual edits in that copy are discarded.
+- A source checkout such as `~/bb_custom_providers` updates only when its working tree is clean and fast-forwards with `git pull --ff-only`.
+- The last check time, result, and message live in `bridge-data/auto-update.json`; hover the switch to read them.
+- The setting is `autoUpdate` (default `false`). It also appears in **Settings → Installed plugins → Custom Providers** and accepts `bb plugin config custom-providers set autoUpdate true`.
+
 ## Configuring OpenAI-Compatible Providers
 
 1. Open **Custom Providers** in the BB navigation sidebar (or **Settings → Installed plugins → Custom Providers**).

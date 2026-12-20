@@ -286,11 +286,33 @@ export const antigravityConnectDoctorResultSchema = z.object({
 
 export type AntigravityConnectDoctorResult = z.infer<typeof antigravityConnectDoctorResultSchema>;
 
+export const autoUpdateStatusSchema = z.object({
+  enabled: z.boolean(),
+  lastCheckedAt: z.string().nullable(),
+  lastResult: z.enum(["updated", "up-to-date", "skipped", "error"]).nullable(),
+  lastMessage: z.string().nullable(),
+  localSha: z.string().nullable(),
+  remoteSha: z.string().nullable(),
+});
+
+export type AutoUpdateStatusView = z.infer<typeof autoUpdateStatusSchema>;
+
 export const rpcContract = defineRpcContract({
   get_state: {
     input: z.null(),
     output: pluginStateResponseSchema,
     tags: () => ["state"],
+  },
+  auto_update_status: {
+    input: z.null(),
+    output: autoUpdateStatusSchema,
+    tags: () => ["state", "auto-update"],
+  },
+  set_auto_update: {
+    input: z.object({
+      enabled: z.boolean(),
+    }),
+    output: autoUpdateStatusSchema,
   },
   list_providers: {
     input: z.null(),

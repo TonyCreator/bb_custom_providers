@@ -17,6 +17,8 @@ import {
   type Transport,
 } from "./src/server/antigravity/connect.ts";
 import { waitForProviderAcp } from "./src/server/antigravity/provider-acp-agents.ts";
+import { AutoUpdateController } from "./src/server/auto-update.ts";
+import { isManagedPluginRoot, resolvePluginRoot } from "./src/shared/auto-update.ts";
 import { createFetchOpenAiClient } from "./src/shared/openai-client.ts";
 import { createRpcHandlers } from "./src/server/handlers.ts";
 import { ProviderRegistryManager } from "./src/server/provider-registry.ts";
@@ -65,6 +67,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   const dataDir = bb.server.experimental_dataDir || resolveDataDir();
 
   const settings = bb.settings.define({
+    autoUpdate: {
+      type: "boolean",
+      default: false,
+      label: "Auto-update plugin",
+      description:
+        "Check GitHub once a day and install updates automatically: pull, build, and reload the plugin.",
+    },
     antigravityUsageCliHostId: {
       type: "string",
       default: "",
@@ -135,6 +144,42 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     pluginId: bb.pluginId,
   });
   await store.init();
+
+  const autoUpdateRoot =
+    process.env.CUSTOM_PROVIDERS_AUTO_UPDATE_ROOT?.trim() || resolvePluginRoot(pluginRoot);
+  const autoUpdate = new AutoUpdateController({
+    root: autoUpdateRoot,
+    bridgeDataDir: store.bridgeDataDir,
+    pluginId: bb.pluginId,
+    isManaged: isManagedPluginRoot(autoUpdateRoot, dataDir, bb.pluginId),
+    log: bb.log,
+    onChange: () => {
+      try {
+        bb.rpc.experimental_invalidate(["state", "auto-update"]);
+      } catch {
+        // Ignore invalidation errors in a minimal test harness.
+      }
+      try {
+        bb.realtime.publish("state-changed", {
+          reason: "auto-update",
+          timestamp: new Date().toISOString(),
+        });
+      } catch {
+        // Ignore realtime publish errors.
+      }
+    },
+  });
+
+  const autoUpdateStatus = async () => {
+    const current = await settings.get();
+    return { enabled: Boolean(current.autoUpdate), ...autoUpdate.getStatus() };
+  };
+
+  settings.onChange((next, prev) => {
+    if (next.autoUpdate && !prev.autoUpdate) {
+      void autoUpdate.checkAndUpdate();
+    }
+  });
 
   const registry = new ProviderRegistryManager(bb);
   const openAiClient = createFetchOpenAiClient();
@@ -266,6 +311,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         : undefined;
     },
     antigravityConnect,
+    autoUpdate: {
+      status: autoUpdateStatus,
+      setEnabled: async (enabled) => {
+        await settings.experimental_set({ autoUpdate: enabled });
+        if (enabled) void autoUpdate.checkAndUpdate();
+        return autoUpdateStatus();
+      },
+    },
   });
 
   bb.rpc.register(rpcContract, handlers);
@@ -381,6 +434,16 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           bb.log.warn(`antigravity auto-setup skipped: ${(error as Error).message}`);
         }
       },
+    });
+  }
+
+  if (typeof bb.background?.schedule === "function") {
+    // Daily check at 04:00 server-local time; the schedule row is durable and
+    // catches up one missed run after a restart.
+    bb.background.schedule("auto-update", "0 4 * * *", async () => {
+      const current = await settings.get();
+      if (!current.autoUpdate) return;
+      await autoUpdate.checkAndUpdate();
     });
   }
 

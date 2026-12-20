@@ -34,6 +34,7 @@ import type {
   AntigravityConnectActionResult,
   AntigravityConnectDoctorResult,
   AntigravityConnectStatusView,
+  AutoUpdateStatusView,
   rpcContract,
   VoiceStateView,
 } from "./rpc-contract.ts";
@@ -80,6 +81,10 @@ export interface CreateRpcHandlersDeps {
     disable: () => Promise<AntigravityConnectActionResult>;
     install: (force?: boolean) => Promise<AntigravityConnectActionResult>;
     doctor: () => Promise<AntigravityConnectDoctorResult>;
+  };
+  autoUpdate?: {
+    status: () => Promise<AutoUpdateStatusView>;
+    setEnabled: (enabled: boolean) => Promise<AutoUpdateStatusView>;
   };
   openAiClient: OpenAiClient;
   testProxyFn?: (input: TestProxyInput) => Promise<TestProxyOutput>;
@@ -783,6 +788,34 @@ export function createRpcHandlers(
       } catch {
         return null;
       }
+    },
+
+    async auto_update_status() {
+      if (!deps.autoUpdate) {
+        return {
+          enabled: false,
+          lastCheckedAt: null,
+          lastResult: null,
+          lastMessage: null,
+          localSha: null,
+          remoteSha: null,
+        };
+      }
+      return deps.autoUpdate.status();
+    },
+
+    async set_auto_update(input) {
+      if (!deps.autoUpdate) {
+        throw new experimental_PluginRpcRefusal({
+          code: "invalid",
+          message: "Auto-update is not configured on this server.",
+        });
+      }
+      const res = await deps.autoUpdate.setEnabled(input.enabled);
+      notifyChange("auto-update", ["state", "auto-update"], {
+        enabled: String(input.enabled),
+      });
+      return res;
     },
 
     async antigravity_usage({ threadId }) {
