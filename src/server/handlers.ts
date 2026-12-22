@@ -39,6 +39,7 @@ import type {
   rpcContract,
   VoiceStateView,
 } from "./rpc-contract.ts";
+import type { GeminiWebService } from "./gemini-web/service.ts";
 import type { PluginStore } from "./store.ts";
 import type { VoiceServiceManager } from "./voice-service.ts";
 import type { TitleServiceManager } from "./title-service.ts";
@@ -78,6 +79,7 @@ export interface CreateRpcHandlersDeps {
   voiceRegistry?: VoiceServiceManager;
   titleRegistry?: TitleServiceManager;
   antigravityUsageCli?: (hostId: string) => Promise<string | undefined>;
+  geminiWeb?: GeminiWebService;
   antigravityConnect?: {
     status: () => Promise<AntigravityConnectStatusView>;
     enable: () => Promise<AntigravityConnectActionResult>;
@@ -128,6 +130,16 @@ export function createRpcHandlers(
       });
     }
     return deps.antigravityConnect;
+  };
+
+  const requireGeminiWeb = () => {
+    if (!deps.geminiWeb) {
+      throw new experimental_PluginRpcRefusal({
+        code: "invalid",
+        message: "Gemini Web image generation is not configured on this server.",
+      });
+    }
+    return deps.geminiWeb;
   };
 
   const toProviderViews = () =>
@@ -895,6 +907,26 @@ export function createRpcHandlers(
 
     async antigravity_connect_doctor() {
       return requireAntigravity().doctor();
+    },
+
+    async gemini_web_status() {
+      return requireGeminiWeb().status();
+    },
+
+    async gemini_web_login_start() {
+      const res = await requireGeminiWeb().startLogin();
+      if (res.started) notifyChange("gemini-web:login", ["state", "gemini-web"]);
+      return res;
+    },
+
+    async gemini_web_login_cancel() {
+      return { ok: requireGeminiWeb().cancelLogin() };
+    },
+
+    async gemini_web_stop_daemon() {
+      const stopped = await requireGeminiWeb().stopDaemon();
+      notifyChange("gemini-web:stop", ["state", "gemini-web"]);
+      return { stopped };
     },
 
     async speed_stats(input) {

@@ -191,3 +191,28 @@ bb custom-providers antigravity enable
 bb custom-providers antigravity doctor --json
 bb custom-providers antigravity disable
 ```
+
+## Gemini Web Image Generation
+
+The plugin registers the agent tool `gemini_web_image_generate`. It generates and edits images through the signed-in Gemini web session at `gemini.google.com`. The tool needs no Gemini API key. It returns the image inline and saves the file.
+
+- The runner uses direct HTTP over the saved Google cookies first. When the cookies expire, it falls back to a warm Chrome CDP daemon.
+- The profile lives in `<dataDir>/plugins/custom-providers/gemini-web-profile`. On first use the plugin copies the cookie cache of the `gemini-images` plugin, so an existing sign-in keeps working.
+- Every result goes to `<dataDir>/plugins/custom-providers/gemini-web-output/` and is served by the local route `/api/v1/plugins/custom-providers/http/gemini-web-image?file=<name>`. Pass `outputPath` to also write the image inside the thread workspace.
+
+Tool arguments: `prompt` (required), `mode` (`generate` or `edit`), `sourceImagePath` or `sourceImageBase64` for edits, `referenceImagePaths` or `referenceImages`, `aspectRatio` (`1:1`, `16:9`, `9:16`, `4:3`, `3:4`), `resolution` (`auto` or `WxH`), `transport` (`auto`, `http`, `cdp`), `timeoutSeconds`, `outputPath`, `systemPrompt`.
+
+Settings:
+
+- `geminiWebProxy` — `none` (direct), `auto` (read `antigravity-pool/egress.json`), or a proxy URL.
+- `geminiWebTransport` — `auto` (HTTP cookies, then CDP fallback), `http`, or `cdp`.
+- `geminiWebTimeoutSeconds` — maximum wait for one generation (30–600, default 240).
+
+Panel tab **Custom Providers → Gemini Web** shows readiness, profile path, cookies, CDP state, proxy, and transport. It has buttons to check status, sign in, and stop the CDP daemon.
+
+```sh
+bb custom-providers gemini-web status --json
+bb custom-providers gemini-web login [--proxy auto|none|<url>] [--timeout 600]
+bb custom-providers gemini-web generate "a red cube" --aspect 1:1 --output out.png --json
+bb custom-providers gemini-web stop
+```

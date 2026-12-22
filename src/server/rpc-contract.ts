@@ -292,6 +292,30 @@ export const antigravityLoginStartSchema = z.object({
 
 export type AntigravityLoginStartView = z.infer<typeof antigravityLoginStartSchema>;
 
+export const geminiWebStatusSchema = z.object({
+  available: z.boolean(),
+  reason: z.string().nullable(),
+  profileDir: z.string(),
+  proxySetting: z.string(),
+  proxyUrl: z.string().nullable(),
+  transport: z.enum(["auto", "http", "cdp"]),
+  timeoutSeconds: z.number().int(),
+  cookiesCached: z.boolean(),
+  cdpAlive: z.boolean(),
+  loginRunning: z.boolean(),
+});
+
+export type GeminiWebStatusView = z.infer<typeof geminiWebStatusSchema>;
+
+export const geminiWebLoginStartSchema = z.object({
+  started: z.boolean(),
+  profileDir: z.string(),
+  proxyUrl: z.string().nullable(),
+  message: z.string(),
+});
+
+export type GeminiWebLoginStartView = z.infer<typeof geminiWebLoginStartSchema>;
+
 export const autoUpdateStatusSchema = z.object({
   enabled: z.boolean(),
   lastCheckedAt: z.string().nullable(),
@@ -542,6 +566,23 @@ export const rpcContract = defineRpcContract({
       sessionId: z.string().trim().min(1).max(120),
     }),
     output: z.object({ ok: z.boolean() }),
+  },
+  gemini_web_status: {
+    input: z.null(),
+    output: geminiWebStatusSchema,
+    tags: () => ["state", "gemini-web"],
+  },
+  gemini_web_login_start: {
+    input: z.null(),
+    output: geminiWebLoginStartSchema,
+  },
+  gemini_web_login_cancel: {
+    input: z.null(),
+    output: z.object({ ok: z.boolean() }),
+  },
+  gemini_web_stop_daemon: {
+    input: z.null(),
+    output: z.object({ stopped: z.boolean() }),
   },
   speed_stats: {
     input: z.object({

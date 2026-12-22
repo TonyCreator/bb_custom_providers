@@ -1,15 +1,18 @@
 // TypeScript | src/app/main-panel.tsx | Root Custom Providers page with Providers and Proxies tabs synced over RPC and realtime
 
 import {
+  experimental_Icon as BbIcon,
   useBbNavigate,
   useRealtime,
   useRealtimeConnectionState,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { iconRef } from "./components/brand-icons.tsx";
 import type { ProviderFormSubmitData } from "./components/provider-form.tsx";
 import type { ProxyFormSubmitData } from "./components/proxy-form.tsx";
 import { AntigravityTab } from "./antigravity-tab.tsx";
+import { GeminiWebTab } from "./gemini-web-tab.tsx";
 import { AutoUpdateSwitch } from "./components/auto-update-switch.tsx";
 import { ProvidersTab } from "./providers-tab.tsx";
 import { ProxiesTab } from "./proxies-tab.tsx";
@@ -29,6 +32,8 @@ import type {
   ClientProfile,
   ColorPresetId,
   CustomProvidersRpcContract,
+  GeminiWebLoginStartView,
+  GeminiWebStatusView,
   PluginStateResponse,
   ProviderIconName,
   ProviderView,
@@ -41,7 +46,7 @@ export interface MainPanelProps {
   embedded?: boolean;
 }
 
-type ActiveTab = "providers" | "proxies" | "voice" | "antigravity";
+type ActiveTab = "providers" | "proxies" | "voice" | "antigravity" | "gemini-web";
 
 /** The scroll limit never drops below this, so the list stays usable on short panels. */
 const MIN_SCROLL_LIMIT_PX = 160;
@@ -94,6 +99,7 @@ function parseTabFromSubPath(subPath: string | undefined): ActiveTab {
   if (clean === "proxies") return "proxies";
   if (clean === "voice") return "voice";
   if (clean === "antigravity") return "antigravity";
+  if (clean === "gemini-web" || clean === "geminiweb") return "gemini-web";
   return "providers";
 }
 
@@ -116,6 +122,10 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
   const [login, setLogin] = useState<AntigravityLoginStartView | null>(null);
   const [antigravityBusy, setAntigravityBusy] = useState(false);
   const [antigravityMessage, setAntigravityMessage] = useState<string | null>(null);
+  const [geminiWebStatus, setGeminiWebStatus] =
+    useState<GeminiWebStatusView | null>(null);
+  const [geminiWebBusy, setGeminiWebBusy] = useState(false);
+  const [geminiWebMessage, setGeminiWebMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const prevConnectionRef = useRef(connectionState);
@@ -324,6 +334,54 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
   const handleLoginStart = () => runAntigravity(async () => {
     setLogin(await rpc.call("antigravity_login_start", null));
   });
+
+  const runGeminiWeb = useCallback(async (action: () => Promise<void>) => {
+    setGeminiWebBusy(true);
+    setGeminiWebMessage(null);
+    try {
+      await action();
+    } catch (err) {
+      setGeminiWebMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGeminiWebBusy(false);
+    }
+  }, []);
+
+  const handleRefreshGeminiWeb = useCallback(
+    () =>
+      runGeminiWeb(async () => {
+        setGeminiWebStatus(await rpc.call("gemini_web_status", null));
+      }),
+    [rpc, runGeminiWeb],
+  );
+
+  useEffect(() => {
+    if (activeTab === "gemini-web") void handleRefreshGeminiWeb();
+  }, [activeTab, handleRefreshGeminiWeb]);
+
+  const handleGeminiWebLoginStart = () =>
+    runGeminiWeb(async () => {
+      const res: GeminiWebLoginStartView = await rpc.call("gemini_web_login_start", null);
+      setGeminiWebMessage(res.message);
+      setGeminiWebStatus(await rpc.call("gemini_web_status", null));
+    });
+
+  const handleGeminiWebLoginCancel = () =>
+    runGeminiWeb(async () => {
+      await rpc.call("gemini_web_login_cancel", null);
+      setGeminiWebStatus(await rpc.call("gemini_web_status", null));
+    });
+
+  const handleGeminiWebStopDaemon = () =>
+    runGeminiWeb(async () => {
+      const res = await rpc.call("gemini_web_stop_daemon", null);
+      setGeminiWebMessage(
+        res.stopped
+          ? "CDP-демон Gemini Web остановлен."
+          : "CDP-демон Gemini Web не запущен.",
+      );
+      setGeminiWebStatus(await rpc.call("gemini_web_status", null));
+    });
 
   const handleLoginComplete = (code: string) => {
     if (!login) return;
@@ -549,13 +607,34 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         <button
           type="button"
           onClick={() => handleSelectTab("antigravity")}
-          className={`border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+          className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
             activeTab === "antigravity"
               ? "border-primary text-foreground"
               : "border-transparent text-muted-foreground hover:text-foreground"
           }`}
         >
-          Antigravity
+          <BbIcon
+            name={iconRef(state?.pluginId ?? "custom-providers", "brand-antigravity")}
+            className="h-3.5 w-3.5 shrink-0"
+            aria-hidden="true"
+          />
+          <span>Antigravity</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleSelectTab("gemini-web")}
+          className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+            activeTab === "gemini-web"
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <BbIcon
+            name={iconRef(state?.pluginId ?? "custom-providers", "spark")}
+            className="h-3.5 w-3.5 shrink-0"
+            aria-hidden="true"
+          />
+          <span>Gemini Web</span>
         </button>
       </div>
 
@@ -628,6 +707,17 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
                 runAntigravityAction(() => rpc.call("antigravity_connect_disable", null))
               }
               onDoctor={handleDoctorAntigravity}
+            />
+          ) : activeTab === "gemini-web" ? (
+            <GeminiWebTab
+              pluginId={state.pluginId}
+              status={geminiWebStatus}
+              busy={geminiWebBusy}
+              message={geminiWebMessage}
+              onRefresh={() => void handleRefreshGeminiWeb()}
+              onLoginStart={() => void handleGeminiWebLoginStart()}
+              onLoginCancel={() => void handleGeminiWebLoginCancel()}
+              onStopDaemon={() => void handleGeminiWebStopDaemon()}
             />
           ) : (
             <ProxiesTab

@@ -1,7 +1,8 @@
 // TypeScript | src/app/settings-section.tsx | Settings section with summary, quick jump to navPanel, and embedded manager
 
-import { useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { experimental_Icon as BbIcon, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useState } from "react";
+import { iconRef } from "./components/brand-icons.tsx";
 import { MainPanel } from "./main-panel.tsx";
 import type {
   CustomProvidersRpcContract,
@@ -84,9 +85,21 @@ export function SettingsSection() {
           <button
             type="button"
             onClick={() => navigate.toPluginPanel("providers", { subPath: "antigravity" })}
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+          >
+            <BbIcon
+              name={iconRef(summary?.pluginId ?? "custom-providers", "brand-antigravity")}
+              className="h-3.5 w-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            <span>Antigravity (ACP)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate.toPluginPanel("providers", { subPath: "gemini-web" })}
             className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
           >
-            Antigravity (ACP)
+            Gemini Web (картинки)
           </button>
           <button
             type="button"
