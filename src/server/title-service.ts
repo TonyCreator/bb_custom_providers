@@ -128,6 +128,7 @@ export class TitleServiceManager {
 
           const result = await this.openAiClient.streamChatCompletion({
             baseUrl: current.baseUrl,
+            fallbackBaseUrl: current.fallbackBaseUrl ?? null,
             apiKey,
             proxyUrl,
             apiMode: current.apiMode,

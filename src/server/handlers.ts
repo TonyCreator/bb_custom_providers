@@ -8,6 +8,8 @@ import {
 import {
   isFfmpegAvailable,
   OpenAiHttpError,
+  resolveDistinctFallbackBaseUrl,
+  shouldFallbackEndpoint,
   type OpenAiClient,
 } from "../shared/openai-client.ts";
 import { antigravityHostContract } from "../shared/antigravity-usage-contract.ts";
@@ -189,6 +191,13 @@ export function createRpcHandlers(
         });
       }
 
+      if (input.fallbackBaseUrl && input.fallbackBaseUrl === input.baseUrl) {
+        throw new experimental_PluginRpcRefusal({
+          code: "invalid",
+          message: "Fallback Base URL must differ from Base URL.",
+        });
+      }
+
       const ownIds = new Set(store.getProviders().map((p) => p.id));
       const collisionMessage = await registry.checkExternalCollision(candidateId, ownIds);
       if (collisionMessage) {
@@ -202,6 +211,7 @@ export function createRpcHandlers(
         id: candidateId,
         displayName: input.displayName,
         baseUrl: input.baseUrl,
+        fallbackBaseUrl: input.fallbackBaseUrl,
         apiMode: input.apiMode,
         clientProfile: input.clientProfile,
         apiKey: input.apiKey,
@@ -258,9 +268,22 @@ export function createRpcHandlers(
         });
       }
 
+      const nextBaseUrl = input.baseUrl ?? existing.baseUrl;
+      const nextFallbackBaseUrl =
+        input.fallbackBaseUrl !== undefined
+          ? input.fallbackBaseUrl
+          : existing.fallbackBaseUrl ?? null;
+      if (nextFallbackBaseUrl !== null && nextFallbackBaseUrl === nextBaseUrl) {
+        throw new experimental_PluginRpcRefusal({
+          code: "invalid",
+          message: "Fallback Base URL must differ from Base URL.",
+        });
+      }
+
       const updated = await store.updateProvider(input.id, {
         displayName: input.displayName,
         baseUrl: input.baseUrl,
+        fallbackBaseUrl: input.fallbackBaseUrl,
         apiMode: input.apiMode,
         clientProfile: input.clientProfile,
         apiKey: input.apiKey,
@@ -355,6 +378,15 @@ export function createRpcHandlers(
         });
       }
 
+      const rawFallbackBaseUrl =
+        input.fallbackBaseUrl !== undefined
+          ? input.fallbackBaseUrl
+          : existing?.fallbackBaseUrl ?? null;
+      const effectiveFallbackBaseUrl = resolveDistinctFallbackBaseUrl(
+        effectiveBaseUrl,
+        rawFallbackBaseUrl,
+      );
+
       let effectiveApiKey: string | null;
       if (input.clearApiKey) {
         effectiveApiKey = null;
@@ -390,22 +422,21 @@ export function createRpcHandlers(
       const startedAt = Date.now();
       const shouldPersist = Boolean(existing && input.persistResult !== false);
 
-      try {
-        let models =
-          effectiveDiscoverModels
-            ? await openAiClient.listModels({
-                baseUrl: effectiveBaseUrl,
-                apiKey: effectiveApiKey,
-                proxyUrl,
-                timeoutMs: timeoutSec * 1000,
-                apiMode: effectiveApiMode,
-                clientProfile: effectiveClientProfile,
-              })
-            : [];
-
-        if (!effectiveDiscoverModels && effectiveDefaultModel) {
+      const probeEndpoint = async (targetBaseUrl: string, overrideTimeoutMs?: number) => {
+        const probeTimeoutMs = overrideTimeoutMs ?? timeoutSec * 1000;
+        if (effectiveDiscoverModels) {
+          return openAiClient.listModels({
+            baseUrl: targetBaseUrl,
+            apiKey: effectiveApiKey,
+            proxyUrl,
+            timeoutMs: probeTimeoutMs,
+            apiMode: effectiveApiMode,
+            clientProfile: effectiveClientProfile,
+          });
+        }
+        if (effectiveDefaultModel) {
           await openAiClient.streamChatCompletion({
-            baseUrl: effectiveBaseUrl,
+            baseUrl: targetBaseUrl,
             apiKey: effectiveApiKey,
             proxyUrl,
             model: effectiveDefaultModel,
@@ -413,23 +444,21 @@ export function createRpcHandlers(
             apiMode: effectiveApiMode,
             clientProfile: effectiveClientProfile,
             maxTokens: 1,
-            timeoutMs: timeoutSec * 1000,
+            timeoutMs: probeTimeoutMs,
           });
-          models = [{ id: effectiveDefaultModel }];
-        } else if (!effectiveDiscoverModels) {
-          models = await openAiClient.listModels({
-            baseUrl: effectiveBaseUrl,
-            apiKey: effectiveApiKey,
-            proxyUrl,
-            timeoutMs: timeoutSec * 1000,
-            apiMode: effectiveApiMode,
-            clientProfile: effectiveClientProfile,
-          });
+          return [{ id: effectiveDefaultModel }];
         }
+        return openAiClient.listModels({
+          baseUrl: targetBaseUrl,
+          apiKey: effectiveApiKey,
+          proxyUrl,
+          timeoutMs: probeTimeoutMs,
+          apiMode: effectiveApiMode,
+          clientProfile: effectiveClientProfile,
+        });
+      };
 
-        const latencyMs = Date.now() - startedAt;
-        const modelIds = models.map((m) => m.id);
-
+      const persistSuccess = async (modelIds: string[], latencyMs: number) => {
         let updatedView = existing
           ? store.toProviderView(existing, registry.getRegistrationError(existing.id))
           : null;
@@ -469,21 +498,10 @@ export function createRpcHandlers(
             );
           }
         }
+        return updatedView;
+      };
 
-        return {
-          ok: true,
-          status: 200,
-          latencyMs,
-          modelCount: modelIds.length,
-          models: modelIds,
-          error: null,
-          provider: updatedView,
-        };
-      } catch (err) {
-        const latencyMs = Date.now() - startedAt;
-        const status = err instanceof OpenAiHttpError ? err.status : null;
-        const errorMessage = err instanceof Error ? err.message : String(err);
-
+      const persistFailure = async (errorMessage: string, latencyMs: number) => {
         let updatedView = existing
           ? store.toProviderView(existing, registry.getRegistrationError(existing.id))
           : null;
@@ -507,6 +525,115 @@ export function createRpcHandlers(
             );
           }
         }
+        return updatedView;
+      };
+
+      try {
+        const models = await probeEndpoint(effectiveBaseUrl);
+        const latencyMs = Date.now() - startedAt;
+        const modelIds = models.map((m) => m.id);
+
+        let fallbackCheck: {
+          ok: boolean;
+          status: number | null;
+          latencyMs: number;
+          error: string | null;
+        } | null = null;
+
+        if (effectiveFallbackBaseUrl) {
+          const fallbackStartedAt = Date.now();
+          try {
+            await probeEndpoint(effectiveFallbackBaseUrl, Math.min(timeoutSec * 1000, 15_000));
+            fallbackCheck = {
+              ok: true,
+              status: 200,
+              latencyMs: Date.now() - fallbackStartedAt,
+              error: null,
+            };
+          } catch (fbErr) {
+            fallbackCheck = {
+              ok: false,
+              status: fbErr instanceof OpenAiHttpError ? fbErr.status : null,
+              latencyMs: Date.now() - fallbackStartedAt,
+              error: fbErr instanceof Error ? fbErr.message : String(fbErr),
+            };
+          }
+        }
+
+        const updatedView = await persistSuccess(modelIds, latencyMs);
+
+        return {
+          ok: true,
+          status: 200,
+          latencyMs,
+          modelCount: modelIds.length,
+          models: modelIds,
+          error: null,
+          usedFallback: false,
+          primaryError: null,
+          fallbackCheck,
+          provider: updatedView,
+        };
+      } catch (err) {
+        const primaryErrorMessage = err instanceof Error ? err.message : String(err);
+
+        if (effectiveFallbackBaseUrl && shouldFallbackEndpoint(err)) {
+          const fallbackStartedAt = Date.now();
+          try {
+            const fallbackModels = await probeEndpoint(effectiveFallbackBaseUrl);
+            const fallbackLatencyMs = Date.now() - fallbackStartedAt;
+            const totalLatencyMs = Date.now() - startedAt;
+            const modelIds = fallbackModels.map((m) => m.id);
+            const updatedView = await persistSuccess(modelIds, totalLatencyMs);
+
+            return {
+              ok: true,
+              status: 200,
+              latencyMs: totalLatencyMs,
+              modelCount: modelIds.length,
+              models: modelIds,
+              error: null,
+              usedFallback: true,
+              primaryError: primaryErrorMessage,
+              fallbackCheck: {
+                ok: true,
+                status: 200,
+                latencyMs: fallbackLatencyMs,
+                error: null,
+              },
+              provider: updatedView,
+            };
+          } catch (fbErr) {
+            const fallbackLatencyMs = Date.now() - fallbackStartedAt;
+            const totalLatencyMs = Date.now() - startedAt;
+            const fallbackStatus = fbErr instanceof OpenAiHttpError ? fbErr.status : null;
+            const fallbackErrorMessage = fbErr instanceof Error ? fbErr.message : String(fbErr);
+            const combinedError = `Primary endpoint failed (${primaryErrorMessage}); fallback endpoint failed (${fallbackErrorMessage})`;
+            const updatedView = await persistFailure(combinedError, totalLatencyMs);
+
+            return {
+              ok: false,
+              status: fallbackStatus ?? (err instanceof OpenAiHttpError ? err.status : null),
+              latencyMs: totalLatencyMs,
+              modelCount: 0,
+              models: [],
+              error: combinedError,
+              usedFallback: false,
+              primaryError: primaryErrorMessage,
+              fallbackCheck: {
+                ok: false,
+                status: fallbackStatus,
+                latencyMs: fallbackLatencyMs,
+                error: fallbackErrorMessage,
+              },
+              provider: updatedView,
+            };
+          }
+        }
+
+        const latencyMs = Date.now() - startedAt;
+        const status = err instanceof OpenAiHttpError ? err.status : null;
+        const updatedView = await persistFailure(primaryErrorMessage, latencyMs);
 
         return {
           ok: false,
@@ -514,7 +641,10 @@ export function createRpcHandlers(
           latencyMs,
           modelCount: 0,
           models: [],
-          error: errorMessage,
+          error: primaryErrorMessage,
+          usedFallback: false,
+          primaryError: primaryErrorMessage,
+          fallbackCheck: null,
           provider: updatedView,
         };
       }
@@ -1179,6 +1309,7 @@ export function createRpcHandlers(
       try {
         const transcript = await transcribeAudio({
           baseUrl: provider.baseUrl,
+          fallbackBaseUrl: provider.fallbackBaseUrl ?? null,
           apiKey: store.getProviderApiKey(provider.id),
           proxyUrl: store.resolveProxyUrlForRequest(provider.proxyId),
           model,

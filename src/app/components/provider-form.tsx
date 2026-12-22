@@ -35,6 +35,7 @@ export interface ProviderFormSubmitData {
   id?: string;
   displayName: string;
   baseUrl: string;
+  fallbackBaseUrl: string | null;
   apiMode: ApiMode;
   clientProfile: ClientProfile;
   apiKey?: string;
@@ -65,6 +66,7 @@ export interface ProviderFormProps {
   onTestDraft: (draft: {
     id?: string;
     baseUrl: string;
+    fallbackBaseUrl: string | null;
     apiMode: ApiMode;
     clientProfile: ClientProfile;
     apiKey?: string;
@@ -188,6 +190,51 @@ function toSlugPreview(displayName: string): string {
     .slice(0, 64);
 }
 
+function normalizeDraftUrlForComparison(rawUrl: string): string {
+  const parsed = new URL(rawUrl.trim());
+  parsed.hash = "";
+  parsed.pathname = parsed.pathname.replace(/\/+$/, "");
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+function validateFallbackEndpointDraft(
+  rawFallbackUrl: string,
+  rawPrimaryUrl: string,
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  const trimmed = rawFallbackUrl.trim();
+  if (!trimmed) return { ok: true, value: null };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: "Fallback Endpoint URL должен начинаться с http:// или https://." };
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol !== "http:" && protocol !== "https:") {
+    return { ok: false, error: "Fallback Endpoint URL должен начинаться с http:// или https://." };
+  }
+  if (!parsed.hostname) {
+    return { ok: false, error: "Fallback Endpoint URL должен содержать домен или IP." };
+  }
+  if (parsed.username || parsed.password) {
+    return {
+      ok: false,
+      error: "Fallback Endpoint URL не должен содержать встроенные логин и пароль.",
+    };
+  }
+  try {
+    if (normalizeDraftUrlForComparison(trimmed) === normalizeDraftUrlForComparison(rawPrimaryUrl)) {
+      return {
+        ok: false,
+        error: "Fallback Endpoint URL должен отличаться от основного Endpoint URL.",
+      };
+    }
+  } catch {
+    // Primary URL validation handles malformed primary URLs separately.
+  }
+  return { ok: true, value: trimmed };
+}
+
 export function ProviderForm({
   pluginId = "custom-providers",
   mode,
@@ -204,6 +251,7 @@ export function ProviderForm({
   const [id, setId] = useState(initial?.id ?? "");
   const [idManuallyEdited, setIdManuallyEdited] = useState(mode === "edit");
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? "");
+  const [fallbackBaseUrl, setFallbackBaseUrl] = useState(initial?.fallbackBaseUrl ?? "");
   const [apiMode, setApiMode] = useState<ApiMode>(initial?.apiMode ?? "chat-completions");
   const [clientProfile, setClientProfile] = useState<ClientProfile>(
     initial?.clientProfile ?? "generic",
@@ -261,8 +309,14 @@ export function ProviderForm({
 
   const handleTest = async () => {
     setFormError(null);
+    setTestResult(null);
     if (!baseUrl.trim()) {
       setFormError("Укажите Endpoint URL перед проверкой подключения.");
+      return;
+    }
+    const fallbackValidation = validateFallbackEndpointDraft(fallbackBaseUrl, baseUrl);
+    if (!fallbackValidation.ok) {
+      setFormError(fallbackValidation.error);
       return;
     }
     setTesting(true);
@@ -271,6 +325,7 @@ export function ProviderForm({
       const res = await onTestDraft({
         id: mode === "edit" ? initial?.id : undefined,
         baseUrl: baseUrl.trim(),
+        fallbackBaseUrl: fallbackValidation.value,
         apiMode,
         clientProfile,
         apiKey: apiKey.trim() || undefined,
@@ -306,6 +361,12 @@ export function ProviderForm({
     }
     if (!trimmedUrl) {
       setFormError("Укажите Endpoint URL.");
+      return;
+    }
+
+    const fallbackValidation = validateFallbackEndpointDraft(fallbackBaseUrl, trimmedUrl);
+    if (!fallbackValidation.ok) {
+      setFormError(fallbackValidation.error);
       return;
     }
 
@@ -349,6 +410,7 @@ export function ProviderForm({
         id: mode === "create" ? id.trim() || undefined : initial?.id,
         displayName: trimmedName,
         baseUrl: trimmedUrl,
+        fallbackBaseUrl: fallbackValidation.value,
         apiMode,
         clientProfile,
         apiKey: clearApiKey ? undefined : apiKey.trim() || undefined,
@@ -511,6 +573,22 @@ export function ProviderForm({
               required
               className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
             />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              Fallback Endpoint URL (опционально)
+            </label>
+            <input
+              type="url"
+              value={fallbackBaseUrl}
+              onChange={(e) => setFallbackBaseUrl(e.target.value)}
+              placeholder="https://backup.example.com/v1"
+              className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+            />
+            <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
+              Резервный URL на случай сетевой ошибки, таймаута, HTTP 408/429 или 5xx основного эндпоинта.
+            </p>
           </div>
 
           <div>
@@ -878,15 +956,33 @@ export function ProviderForm({
 
           {testResult && (
             <div
-              className={`rounded-md border px-3 py-2 text-xs ${
+              className={`space-y-1 rounded-md border px-3 py-2 text-xs ${
                 testResult.ok
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  ? testResult.usedFallback || (testResult.fallbackCheck && !testResult.fallbackCheck.ok)
+                    ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                    : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                   : "border-destructive/30 bg-destructive/10 text-destructive"
               }`}
             >
-              {testResult.ok
-                ? `Подключение успешно (${testResult.latencyMs} мс) · Найдено моделей: ${testResult.modelCount}`
-                : `Ошибка подключения (${testResult.latencyMs} мс): ${testResult.error ?? "неизвестная ошибка"}`}
+              <div>
+                {testResult.ok
+                  ? testResult.usedFallback
+                    ? `Подключение через fallback успешно (${testResult.latencyMs} мс) · Найдено моделей: ${testResult.modelCount}`
+                    : `Подключение успешно (${testResult.latencyMs} мс) · Найдено моделей: ${testResult.modelCount}`
+                  : `Ошибка подключения (${testResult.latencyMs} мс): ${testResult.error ?? "неизвестная ошибка"}`}
+              </div>
+              {testResult.ok && testResult.usedFallback && testResult.primaryError && (
+                <div className="opacity-90">
+                  Основной эндпоинт недоступен: {testResult.primaryError}
+                </div>
+              )}
+              {testResult.ok && !testResult.usedFallback && testResult.fallbackCheck && (
+                <div className="opacity-90">
+                  {testResult.fallbackCheck.ok
+                    ? `Fallback эндпоинт доступен (${testResult.fallbackCheck.latencyMs} мс)`
+                    : `Fallback эндпоинт недоступен: ${testResult.fallbackCheck.error ?? "ошибка"}`}
+                </div>
+              )}
             </div>
           )}
 

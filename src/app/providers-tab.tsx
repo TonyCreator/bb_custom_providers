@@ -33,6 +33,7 @@ export interface ProvidersTabProps {
   onTestProvider: (input: {
     id?: string;
     baseUrl?: string;
+    fallbackBaseUrl?: string | null;
     apiMode?: ApiMode;
     clientProfile?: ClientProfile;
     apiKey?: string;
@@ -129,9 +130,19 @@ export function ProvidersTab({
     try {
       const result = await onTestProvider({ id: provider.id, persistResult: true });
       if (result.ok) {
-        toast.success(
-          `${provider.displayName}: подключено (${result.latencyMs} мс, моделей: ${result.modelCount})`,
-        );
+        if (result.usedFallback) {
+          toast.warning(
+            `${provider.displayName}: основной недоступен, подключено через fallback (${result.latencyMs} мс, моделей: ${result.modelCount})`,
+          );
+        } else if (result.fallbackCheck && !result.fallbackCheck.ok) {
+          toast.warning(
+            `${provider.displayName}: основной OK (${result.latencyMs} мс), но fallback недоступен (${result.fallbackCheck.error ?? "ошибка"})`,
+          );
+        } else {
+          toast.success(
+            `${provider.displayName}: подключено (${result.latencyMs} мс, моделей: ${result.modelCount})`,
+          );
+        }
       } else {
         toast.error(`${provider.displayName}: ${result.error ?? "ошибка подключения"}`);
       }

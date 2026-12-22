@@ -63,6 +63,7 @@ export interface CreateProviderParams {
   id: string;
   displayName: string;
   baseUrl: string;
+  fallbackBaseUrl?: string | null;
   apiMode?: ApiMode;
   clientProfile?: ClientProfile;
   apiKey?: string;
@@ -85,6 +86,7 @@ export interface CreateProviderParams {
 export interface UpdateProviderParams {
   displayName?: string;
   baseUrl?: string;
+  fallbackBaseUrl?: string | null;
   apiMode?: ApiMode;
   clientProfile?: ClientProfile;
   apiKey?: string;
@@ -138,6 +140,12 @@ function detectAutoBrandAppearance(provider: {
     return { iconName: "brand-antigravity", colorId: "blue" };
   }
   return null;
+}
+
+function normalizeOptionalBaseUrl(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  return trimmed.length > 0 ? normalizeBaseUrl(trimmed) : null;
 }
 
 function normalizeOptionalModel(model: string | null | undefined): string | null {
@@ -293,6 +301,10 @@ export class PluginStore {
   async createProvider(params: CreateProviderParams): Promise<StoredProviderConfig> {
     const now = new Date().toISOString();
     const normalizedBaseUrl = normalizeBaseUrl(params.baseUrl);
+    const normalizedFallbackBaseUrl = normalizeOptionalBaseUrl(params.fallbackBaseUrl);
+    if (normalizedFallbackBaseUrl !== null && normalizedFallbackBaseUrl === normalizedBaseUrl) {
+      throw new Error("Fallback Base URL must differ from Base URL.");
+    }
     const autoAppearance = detectAutoBrandAppearance({
       id: params.id,
       displayName: params.displayName,
@@ -302,6 +314,7 @@ export class PluginStore {
       id: params.id,
       displayName: params.displayName.trim(),
       baseUrl: normalizedBaseUrl,
+      fallbackBaseUrl: normalizedFallbackBaseUrl,
       apiMode: params.apiMode ?? DEFAULT_API_MODE,
       clientProfile: params.clientProfile ?? DEFAULT_CLIENT_PROFILE,
       proxyId: params.proxyId ?? null,
@@ -362,6 +375,13 @@ export class PluginStore {
       patch.displayName !== undefined ? patch.displayName.trim() : current.displayName;
     const nextBaseUrl =
       patch.baseUrl !== undefined ? normalizeBaseUrl(patch.baseUrl) : current.baseUrl;
+    const nextFallbackBaseUrl =
+      patch.fallbackBaseUrl !== undefined
+        ? normalizeOptionalBaseUrl(patch.fallbackBaseUrl)
+        : current.fallbackBaseUrl ?? null;
+    if (nextFallbackBaseUrl !== null && nextFallbackBaseUrl === nextBaseUrl) {
+      throw new Error("Fallback Base URL must differ from Base URL.");
+    }
     const currentSource: IconSource = current.iconSource ?? "auto";
     const autoDetectedBrand =
       patch.iconName === undefined &&
@@ -393,6 +413,7 @@ export class PluginStore {
       ...current,
       displayName: nextDisplayName,
       baseUrl: nextBaseUrl,
+      fallbackBaseUrl: nextFallbackBaseUrl,
       apiMode: patch.apiMode !== undefined ? patch.apiMode : current.apiMode,
       clientProfile:
         patch.clientProfile !== undefined ? patch.clientProfile : current.clientProfile,
@@ -719,6 +740,7 @@ export class PluginStore {
       id: provider.id,
       displayName: provider.displayName,
       baseUrl: provider.baseUrl,
+      fallbackBaseUrl: provider.fallbackBaseUrl ?? null,
       apiMode: provider.apiMode,
       clientProfile: provider.clientProfile,
       proxyId: provider.proxyId,

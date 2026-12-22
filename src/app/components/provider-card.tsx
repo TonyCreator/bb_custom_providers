@@ -116,6 +116,15 @@ export function ProviderCard({
               {provider.baseUrl}
             </div>
 
+            {provider.fallbackBaseUrl && (
+              <div
+                className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground/80"
+                title={`Fallback endpoint: ${provider.fallbackBaseUrl}`}
+              >
+                Fallback: {provider.fallbackBaseUrl}
+              </div>
+            )}
+
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <span className="rounded-md bg-muted/60 px-2 py-0.5 font-medium text-foreground/85">
                 {API_MODE_LABELS[provider.apiMode]}

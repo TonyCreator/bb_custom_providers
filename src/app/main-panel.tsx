@@ -203,6 +203,7 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         id: data.id,
         displayName: data.displayName,
         baseUrl: data.baseUrl,
+        fallbackBaseUrl: data.fallbackBaseUrl,
         apiMode: data.apiMode,
         clientProfile: data.clientProfile,
         apiKey: data.apiKey,
@@ -232,6 +233,7 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
         id,
         displayName: data.displayName,
         baseUrl: data.baseUrl,
+        fallbackBaseUrl: data.fallbackBaseUrl,
         apiMode: data.apiMode,
         clientProfile: data.clientProfile,
         apiKey: data.apiKey,
@@ -268,6 +270,7 @@ export function MainPanel({ subPath, embedded = false }: MainPanelProps) {
   const handleTestProvider = async (input: {
     id?: string;
     baseUrl?: string;
+    fallbackBaseUrl?: string | null;
     apiMode?: ApiMode;
     clientProfile?: ClientProfile;
     apiKey?: string;

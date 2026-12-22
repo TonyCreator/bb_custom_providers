@@ -53,6 +53,7 @@ The **Auto-update** switch sits next to the **Обновить** button in the *
    - **Display Name**: Human-readable name (1–80 chars).
    - **ID**: Slug (`^[a-z0-9][a-z0-9-]{1,63}$`), auto-generated or custom; checked for collisions with existing BB providers.
    - **Base URL**: OpenAI-compatible endpoint (`http://` or `https://`, e.g. `https://api.openai.com/v1`).
+   - **Fallback Base URL** (optional): Backup endpoint URL automatically used for `/models`, chat/responses/messages streaming, thread titles, and voice transcription when the primary endpoint fails with a network error, timeout, HTTP `408`/`429`, or `5xx` (never mid-stream after output has already started, and never on `401`/`403` auth errors or user cancellation).
    - **API Key**: Stored only in `0600` `secrets.json` on the host (optional for local endpoints like Ollama/LM Studio).
    - **Proxy**: Optional shared proxy profile from the **«Прокси»** tab.
    - **Default Model**: Optional fallback model used if `/models` is unreachable.

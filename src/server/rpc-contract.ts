@@ -14,6 +14,7 @@ import {
   colorPresetIdSchema,
   contextWindowSchema,
   displayNameSchema,
+  fallbackBaseUrlSchema,
   iconTintSchema,
   modelProviderRoutingSchema,
   openRouterRoutingInputSchema,
@@ -39,6 +40,7 @@ export const providerViewSchema = z.object({
   id: providerIdSchema,
   displayName: z.string(),
   baseUrl: z.string(),
+  fallbackBaseUrl: z.string().nullable(),
   apiMode: apiModeSchema,
   clientProfile: clientProfileSchema,
   proxyId: z.string().nullable(),
@@ -105,6 +107,15 @@ export const pluginStateResponseSchema = z.object({
 
 export type PluginStateResponse = z.infer<typeof pluginStateResponseSchema>;
 
+export const fallbackEndpointCheckSchema = z.object({
+  ok: z.boolean(),
+  status: z.number().int().nullable(),
+  latencyMs: z.number(),
+  error: z.string().nullable(),
+});
+
+export type FallbackEndpointCheck = z.infer<typeof fallbackEndpointCheckSchema>;
+
 export const testProviderResultSchema = z.object({
   ok: z.boolean(),
   status: z.number().int().nullable(),
@@ -112,6 +123,9 @@ export const testProviderResultSchema = z.object({
   modelCount: z.number().int().nonnegative(),
   models: z.array(z.string()),
   error: z.string().nullable(),
+  usedFallback: z.boolean().optional(),
+  primaryError: z.string().nullable().optional(),
+  fallbackCheck: fallbackEndpointCheckSchema.nullable().optional(),
   provider: providerViewSchema.nullable(),
 });
 
@@ -356,6 +370,7 @@ export const rpcContract = defineRpcContract({
       displayName: displayNameSchema,
       id: providerIdSchema.optional(),
       baseUrl: baseUrlSchema,
+      fallbackBaseUrl: fallbackBaseUrlSchema.optional(),
       apiMode: apiModeSchema.optional(),
       clientProfile: clientProfileSchema.optional(),
       apiKey: z.string().optional(),
@@ -388,6 +403,7 @@ export const rpcContract = defineRpcContract({
       id: providerIdSchema,
       displayName: displayNameSchema.optional(),
       baseUrl: baseUrlSchema.optional(),
+      fallbackBaseUrl: fallbackBaseUrlSchema.optional(),
       apiMode: apiModeInputSchema.optional(),
       clientProfile: clientProfileInputSchema.optional(),
       apiKey: z.string().optional(),
@@ -439,6 +455,7 @@ export const rpcContract = defineRpcContract({
     input: z.object({
       id: providerIdSchema.optional(),
       baseUrl: baseUrlSchema.optional(),
+      fallbackBaseUrl: fallbackBaseUrlSchema.optional(),
       apiMode: apiModeSchema.optional(),
       clientProfile: clientProfileSchema.optional(),
       apiKey: z.string().optional(),

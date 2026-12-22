@@ -569,6 +569,7 @@ export function createCustomProvidersBridge(
     try {
       const models = await openAiClient.listModels({
         baseUrl: runtime.provider.baseUrl,
+        fallbackBaseUrl: runtime.provider.fallbackBaseUrl ?? null,
         apiKey: runtime.apiKey,
         proxyUrl: runtime.proxyUrl,
         apiMode: runtime.provider.apiMode,
@@ -699,6 +700,7 @@ export function createCustomProvidersBridge(
         if (!model && runtime.provider.discoverModels) {
           const discovered = await openAiClient.listModels({
             baseUrl: runtime.provider.baseUrl,
+            fallbackBaseUrl: runtime.provider.fallbackBaseUrl ?? null,
             apiKey: runtime.apiKey,
             proxyUrl: runtime.proxyUrl,
             apiMode: runtime.provider.apiMode,
@@ -833,6 +835,7 @@ export function createCustomProvidersBridge(
         let firstTokenMs: number | null = null;
         const completion = await openAiClient.streamChatCompletion({
           baseUrl: runtime.provider.baseUrl,
+          fallbackBaseUrl: runtime.provider.fallbackBaseUrl ?? null,
           apiKey: runtime.apiKey,
           proxyUrl: runtime.proxyUrl,
           apiMode: runtime.provider.apiMode,
@@ -1284,6 +1287,7 @@ export function createCustomProvidersBridge(
         try {
           const models = await openAiClient.listModels({
             baseUrl: runtime.provider.baseUrl,
+            fallbackBaseUrl: runtime.provider.fallbackBaseUrl ?? null,
             apiKey: runtime.apiKey,
             proxyUrl: runtime.proxyUrl,
             apiMode: runtime.provider.apiMode,

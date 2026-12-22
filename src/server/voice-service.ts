@@ -145,6 +145,7 @@ export class VoiceServiceManager {
             try {
               return await transcribeAudio({
                 baseUrl: current.baseUrl,
+                fallbackBaseUrl: current.fallbackBaseUrl ?? null,
                 apiKey,
                 proxyUrl,
                 model,

@@ -189,6 +189,26 @@ export const baseUrlSchema = z
   })
   .transform((val) => normalizeBaseUrl(val));
 
+export const fallbackBaseUrlSchema = z
+  .union([z.string(), z.null()])
+  .transform((val) => {
+    if (typeof val !== "string") return null;
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  })
+  .superRefine((val, ctx) => {
+    if (val === null) return;
+    try {
+      normalizeBaseUrl(val);
+    } catch (err) {
+      ctx.addIssue({
+        code: "custom",
+        message: err instanceof Error ? err.message : "Invalid Fallback Base URL.",
+      });
+    }
+  })
+  .transform((val) => (val === null ? null : normalizeBaseUrl(val)));
+
 export const rawProxyUrlSchema = z
   .string()
   .trim()
@@ -233,6 +253,7 @@ export const storedProviderConfigSchema = z.object({
   id: providerIdSchema,
   displayName: displayNameSchema,
   baseUrl: baseUrlSchema,
+  fallbackBaseUrl: fallbackBaseUrlSchema.default(null),
   apiMode: apiModeSchema.default(DEFAULT_API_MODE),
   clientProfile: clientProfileSchema.default(DEFAULT_CLIENT_PROFILE),
   proxyId: proxyIdSchema.nullable(),
@@ -272,6 +293,7 @@ export interface StoredProviderConfig {
   id: string;
   displayName: string;
   baseUrl: string;
+  fallbackBaseUrl?: string | null;
   apiMode: ApiMode;
   clientProfile: ClientProfile;
   proxyId: string | null;

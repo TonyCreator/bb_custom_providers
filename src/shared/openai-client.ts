@@ -1,6 +1,7 @@
 // TypeScript | src/shared/openai-client.ts | Multi-protocol LLM HTTP/SSE client (Chat Completions, Responses API, Anthropic Messages)
 
 import { fetchWithProxy } from "./proxy-transport.ts";
+import { normalizeBaseUrl } from "./secret-utils.ts";
 import {
   DEFAULT_VOICE_LANGUAGE,
   normalizeProviderNames,
@@ -93,18 +94,27 @@ export type OpenAiStreamEvent =
   | { type: "usage"; usage: OpenAiUsage }
   | { type: "finish"; reason: string | null };
 
+export interface EndpointFallbackEvent {
+  fromBaseUrl: string;
+  toBaseUrl: string;
+  reason: string;
+}
+
 export interface ListModelsParams {
   baseUrl: string;
+  fallbackBaseUrl?: string | null;
   apiKey?: string | null;
   proxyUrl?: string | null;
   apiMode?: ApiMode;
   clientProfile?: ClientProfile;
   timeoutMs?: number;
   signal?: AbortSignal;
+  onEndpointFallback?: (event: EndpointFallbackEvent) => void;
 }
 
 export interface StreamChatCompletionParams {
   baseUrl: string;
+  fallbackBaseUrl?: string | null;
   apiKey?: string | null;
   proxyUrl?: string | null;
   apiMode?: ApiMode;
@@ -122,6 +132,7 @@ export interface StreamChatCompletionParams {
   onEvent?: (event: OpenAiStreamEvent) => void;
   /** Receives the transport response headers, for rate-limit telemetry. */
   onResponseHeaders?: (headers: Headers) => void;
+  onEndpointFallback?: (event: EndpointFallbackEvent) => void;
 }
 
 export interface ChatCompletionResult {
@@ -136,6 +147,7 @@ export type AudioTranscoder = (audio: File) => Promise<File | null>;
 
 export interface TranscribeAudioParams {
   baseUrl: string;
+  fallbackBaseUrl?: string | null;
   apiKey?: string | null;
   proxyUrl?: string | null;
   model: string;
@@ -147,6 +159,7 @@ export interface TranscribeAudioParams {
   timeoutMs?: number;
   signal?: AbortSignal;
   transcodeToWav?: AudioTranscoder | null;
+  onEndpointFallback?: (event: EndpointFallbackEvent) => void;
 }
 
 export interface OpenAiClient {
@@ -1776,263 +1789,442 @@ async function streamAutoDetect(
   }
 }
 
-export function createFetchOpenAiClient(): OpenAiClient {
-  return {
-    async listModels(params: ListModelsParams): Promise<OpenAiModelInfo[]> {
-      const endpoint = `${params.baseUrl.replace(/\/+$/, "")}/models`;
-      const isAnthropic =
-        params.apiMode === "anthropic-messages" ||
-        (params.apiMode === "auto" && /anthropic/i.test(params.baseUrl));
-      const response = await fetchWithProxy(
-        endpoint,
+class NonRetryableEndpointError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NonRetryableEndpointError";
+  }
+}
+
+function canonicalizeEndpointUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    return normalizeBaseUrl(trimmed);
+  } catch {
+    return trimmed.replace(/\/+$/, "");
+  }
+}
+
+export function resolveDistinctFallbackBaseUrl(
+  baseUrl: string,
+  fallbackBaseUrl?: string | null,
+): string | null {
+  if (typeof fallbackBaseUrl !== "string") return null;
+  const canonicalFallback = canonicalizeEndpointUrl(fallbackBaseUrl);
+  if (!canonicalFallback) return null;
+  const canonicalPrimary = canonicalizeEndpointUrl(baseUrl);
+  if (canonicalFallback === canonicalPrimary) return null;
+  return canonicalFallback;
+}
+
+export function shouldFallbackEndpoint(
+  err: unknown,
+  callerSignal?: AbortSignal,
+): boolean {
+  if (callerSignal?.aborted) return false;
+  if (err instanceof NonRetryableEndpointError) return false;
+  if (err instanceof OpenAiHttpError) {
+    return err.status === 408 || err.status === 429 || err.status >= 500;
+  }
+  if (err instanceof Error && err.name === "AbortError") {
+    return false;
+  }
+  return true;
+}
+
+function formatEndpointFailure(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function combineFallbackErrors(primaryErr: unknown, fallbackErr: unknown): Error {
+  const combinedMessage = `Primary endpoint failed (${formatEndpointFailure(primaryErr)}); fallback endpoint failed (${formatEndpointFailure(fallbackErr)})`;
+  if (fallbackErr instanceof OpenAiHttpError) {
+    return new OpenAiHttpError(fallbackErr.status, fallbackErr.body, combinedMessage);
+  }
+  const error = new Error(combinedMessage, { cause: fallbackErr });
+  if (fallbackErr instanceof Error && fallbackErr.name === "TimeoutError") {
+    error.name = "TimeoutError";
+  }
+  return error;
+}
+
+async function listModelsSingleEndpoint(params: ListModelsParams): Promise<OpenAiModelInfo[]> {
+  const endpoint = `${params.baseUrl.replace(/\/+$/, "")}/models`;
+  const isAnthropic =
+    params.apiMode === "anthropic-messages" ||
+    (params.apiMode === "auto" && /anthropic/i.test(params.baseUrl));
+  const response = await fetchWithProxy(
+    endpoint,
+    {
+      method: "GET",
+      headers: buildAuthHeaders(params.apiKey, {
+        anthropic: isAnthropic,
+        clientProfile: params.clientProfile,
+      }),
+      signal: params.signal,
+    },
+    params.proxyUrl,
+    params.timeoutMs,
+  );
+
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new OpenAiHttpError(response.status, body);
+  }
+
+  const rawText = await response.text();
+  let payload: unknown;
+  try {
+    payload = JSON.parse(rawText);
+  } catch {
+    throw new Error("Invalid JSON returned by /models endpoint.");
+  }
+
+  return parseModelsPayload(payload);
+}
+
+async function streamChatCompletionSingleEndpoint(
+  params: StreamChatCompletionParams,
+): Promise<ChatCompletionResult> {
+  const mode = params.apiMode ?? "chat-completions";
+  switch (mode) {
+    case "responses":
+      return streamOpenAiResponsesApi(params);
+    case "anthropic-messages":
+      return streamAnthropicMessagesApi(params);
+    case "auto":
+      return streamAutoDetect(params);
+    case "chat-completions":
+    default:
+      return streamOpenAiChatCompletions(params);
+  }
+}
+
+async function transcribeAudioSingleEndpoint(params: TranscribeAudioParams): Promise<string> {
+  const initialFormat = detectAudioFormat(params.audio);
+  if (!initialFormat) {
+    throw new NonRetryableEndpointError(
+      `Unsupported audio format "${params.audio.type || params.audio.name}". Use WebM, Ogg, MP4/M4A, MP3, WAV, FLAC, or AAC.`,
+    );
+  }
+
+  const base = params.baseUrl.replace(/\/+$/, "");
+  const language: VoiceLanguage = params.language ?? DEFAULT_VOICE_LANGUAGE;
+  const hint = params.hint?.trim() ? params.hint.trim().slice(-300) : null;
+  const customPrompt = params.customPrompt?.trim()
+    ? params.customPrompt.trim().slice(0, 1000)
+    : null;
+  const transcoder =
+    params.transcodeToWav === undefined
+      ? transcodeAudioToWavWithFfmpeg
+      : params.transcodeToWav;
+
+  if (isAudioTranscriptionsModel(params.model)) {
+    const postMultipart = async (audioFile: File, fmt: string) => {
+      const form = new FormData();
+      form.append("file", audioFile, audioFile.name || `recording.${fmt}`);
+      form.append("model", params.model);
+      if (language === "ru" || language === "en") {
+        form.append("language", language);
+      }
+      const combinedPrompt = [customPrompt, hint].filter(Boolean).join(". ");
+      if (combinedPrompt) {
+        form.append("prompt", combinedPrompt.slice(0, 600));
+      }
+      const serialized = new Response(form);
+      const contentType = serialized.headers.get("content-type");
+      const bodyBuf = Buffer.from(await serialized.arrayBuffer());
+      const headers = buildAuthHeaders(params.apiKey, {
+        json: false,
+        clientProfile: params.clientProfile ?? undefined,
+      });
+      if (contentType) {
+        headers["Content-Type"] = contentType;
+      }
+
+      return fetchWithProxy(
+        `${base}/audio/transcriptions`,
         {
-          method: "GET",
-          headers: buildAuthHeaders(params.apiKey, {
-            anthropic: isAnthropic,
-            clientProfile: params.clientProfile,
-          }),
+          method: "POST",
+          headers,
+          body: bodyBuf,
           signal: params.signal,
         },
         params.proxyUrl,
         params.timeoutMs,
       );
+    };
 
-      if (!response.ok) {
-        const body = await response.text().catch(() => "");
-        throw new OpenAiHttpError(response.status, body);
+    let response = await postMultipart(params.audio, initialFormat);
+    if ((response.status === 400 || response.status === 415) && initialFormat !== "wav") {
+      const errBody = await response.text().catch(() => "");
+      if (
+        /format|codec|decode|unsupported|wav|webm|ogg|mp4|invalid_audio|invalid or damaged|corrupt/i.test(
+          errBody,
+        )
+      ) {
+        const converted = await normalizeAudioToWav(params.audio, initialFormat, transcoder);
+        if (converted.converted) {
+          response = await postMultipart(converted.file, converted.format);
+        } else {
+          throw new OpenAiHttpError(response.status, errBody);
+        }
+      } else {
+        throw new OpenAiHttpError(response.status, errBody);
       }
+    }
 
-      const rawText = await response.text();
-      let payload: unknown;
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      throw new OpenAiHttpError(response.status, body);
+    }
+
+    const rawBody = await response.text();
+    try {
+      const parsed = JSON.parse(rawBody) as { text?: unknown };
+      if (typeof parsed.text === "string") {
+        return cleanTranscriptText(parsed.text);
+      }
+    } catch {
+      // Plain text response format fallback.
+    }
+    return cleanTranscriptText(rawBody);
+  }
+
+  // Most OpenAI Chat Completions and Omni gateways only accept `wav` or `mp3`
+  // inside `input_audio`, whereas browsers record `webm`/`ogg`/`mp4`.
+  let activeAudio = params.audio;
+  let activeFormat = initialFormat;
+  if (initialFormat !== "wav" && initialFormat !== "mp3") {
+    const preConverted = await normalizeAudioToWav(params.audio, initialFormat, transcoder);
+    activeAudio = preConverted.file;
+    activeFormat = preConverted.format;
+  }
+
+  const { systemPrompt, userPrompt } = buildVoiceChatPrompts(language, hint, customPrompt);
+  const headers = buildAuthHeaders(params.apiKey, {
+    json: true,
+    clientProfile: params.clientProfile ?? undefined,
+  });
+  const endpoint = `${base}/chat/completions`;
+
+  const postChat = async (
+    audioFile: File,
+    fmt: string,
+    includeReasoningEffort: boolean,
+  ) => {
+    const audioBase64 = Buffer.from(await audioFile.arrayBuffer()).toString("base64");
+    const body = JSON.stringify({
+      model: params.model,
+      ...(includeReasoningEffort ? { reasoning_effort: "none" } : {}),
+      temperature: 0,
+      max_tokens: 4096,
+      stream: false,
+      messages: [
+        { role: "system", content: systemPrompt },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: userPrompt },
+            {
+              type: "input_audio",
+              input_audio: { data: audioBase64, format: fmt },
+            },
+          ],
+        },
+      ],
+    });
+    return fetchWithProxy(
+      endpoint,
+      {
+        method: "POST",
+        headers,
+        body,
+        signal: params.signal,
+      },
+      params.proxyUrl,
+      params.timeoutMs,
+    );
+  };
+
+  let includeReasoning = true;
+  let response = await postChat(activeAudio, activeFormat, includeReasoning);
+
+  for (let attempt = 0; attempt < 2 && response.status === 400; attempt += 1) {
+    const errBody = await response.text().catch(() => "");
+    if (
+      includeReasoning &&
+      /reasoning_effort|unsupported|unknown.*parameter/i.test(errBody)
+    ) {
+      includeReasoning = false;
+      response = await postChat(activeAudio, activeFormat, includeReasoning);
+      continue;
+    }
+    if (
+      activeFormat !== "wav" &&
+      /deserialize|variant|format|audio|wav|ChatCompletionRequestUserMessageContent|unsupported/i.test(
+        errBody,
+      )
+    ) {
+      const converted = await normalizeAudioToWav(activeAudio, activeFormat, transcoder);
+      if (converted.converted) {
+        activeAudio = converted.file;
+        activeFormat = converted.format;
+        response = await postChat(activeAudio, activeFormat, includeReasoning);
+        continue;
+      }
+    }
+    throw new OpenAiHttpError(response.status, errBody);
+  }
+
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new OpenAiHttpError(response.status, body);
+  }
+
+  const rawText = await response.text();
+  let payload: unknown;
+  try {
+    payload = JSON.parse(rawText);
+  } catch {
+    throw new Error("Invalid JSON returned by transcription endpoint.");
+  }
+
+  const rec = asRecord(payload);
+  const choices = Array.isArray(rec?.choices) ? rec.choices : [];
+  const firstChoice = asRecord(choices[0]);
+  const message = asRecord(firstChoice?.message);
+  const content = cleanTranscriptText(
+    extractTextContent(message?.content ?? firstChoice?.text),
+  );
+  if (!content && firstChoice?.finish_reason === "length") {
+    throw new NonRetryableEndpointError(
+      "Voice model exhausted completion tokens during reasoning before emitting a transcript.",
+    );
+  }
+  return content;
+}
+
+export function createFetchOpenAiClient(): OpenAiClient {
+  return {
+    async listModels(params: ListModelsParams): Promise<OpenAiModelInfo[]> {
+      const fallbackUrl = resolveDistinctFallbackBaseUrl(params.baseUrl, params.fallbackBaseUrl);
       try {
-        payload = JSON.parse(rawText);
-      } catch {
-        throw new Error("Invalid JSON returned by /models endpoint.");
+        return await listModelsSingleEndpoint(params);
+      } catch (primaryErr) {
+        if (!fallbackUrl || !shouldFallbackEndpoint(primaryErr, params.signal)) {
+          throw primaryErr;
+        }
+        params.onEndpointFallback?.({
+          fromBaseUrl: params.baseUrl,
+          toBaseUrl: fallbackUrl,
+          reason: formatEndpointFailure(primaryErr),
+        });
+        try {
+          return await listModelsSingleEndpoint({
+            ...params,
+            baseUrl: fallbackUrl,
+            fallbackBaseUrl: null,
+          });
+        } catch (fallbackErr) {
+          if (params.signal?.aborted) throw fallbackErr;
+          throw combineFallbackErrors(primaryErr, fallbackErr);
+        }
       }
-
-      return parseModelsPayload(payload);
     },
 
     async streamChatCompletion(
       params: StreamChatCompletionParams,
     ): Promise<ChatCompletionResult> {
-      const mode = params.apiMode ?? "chat-completions";
-      switch (mode) {
-        case "responses":
-          return streamOpenAiResponsesApi(params);
-        case "anthropic-messages":
-          return streamAnthropicMessagesApi(params);
-        case "auto":
-          return streamAutoDetect(params);
-        case "chat-completions":
-        default:
-          return streamOpenAiChatCompletions(params);
+      const fallbackUrl = resolveDistinctFallbackBaseUrl(params.baseUrl, params.fallbackBaseUrl);
+      if (!fallbackUrl) {
+        return streamChatCompletionSingleEndpoint(params);
+      }
+
+      let emittedOutput = false;
+      let capturedHeaders: Headers | null = null;
+      const trackedOnEvent: StreamChatCompletionParams["onEvent"] = params.onEvent
+        ? (event) => {
+            if (
+              event.type === "text_delta" ||
+              event.type === "reasoning_delta" ||
+              event.type === "tool_call_delta"
+            ) {
+              emittedOutput = true;
+            }
+            params.onEvent?.(event);
+          }
+        : undefined;
+
+      try {
+        const result = await streamChatCompletionSingleEndpoint({
+          ...params,
+          onEvent: trackedOnEvent,
+          onResponseHeaders: params.onResponseHeaders
+            ? (headers) => {
+                capturedHeaders = headers;
+              }
+            : undefined,
+        });
+        if (capturedHeaders) {
+          params.onResponseHeaders?.(capturedHeaders);
+        }
+        return result;
+      } catch (primaryErr) {
+        if (emittedOutput || !shouldFallbackEndpoint(primaryErr, params.signal)) {
+          if (capturedHeaders) {
+            params.onResponseHeaders?.(capturedHeaders);
+          }
+          throw primaryErr;
+        }
+        params.onEndpointFallback?.({
+          fromBaseUrl: params.baseUrl,
+          toBaseUrl: fallbackUrl,
+          reason: formatEndpointFailure(primaryErr),
+        });
+        try {
+          return await streamChatCompletionSingleEndpoint({
+            ...params,
+            baseUrl: fallbackUrl,
+            fallbackBaseUrl: null,
+          });
+        } catch (fallbackErr) {
+          if (params.signal?.aborted) throw fallbackErr;
+          throw combineFallbackErrors(primaryErr, fallbackErr);
+        }
       }
     },
 
     async transcribeAudio(params: TranscribeAudioParams): Promise<string> {
-      const initialFormat = detectAudioFormat(params.audio);
-      if (!initialFormat) {
-        throw new Error(
+      if (!detectAudioFormat(params.audio)) {
+        throw new NonRetryableEndpointError(
           `Unsupported audio format "${params.audio.type || params.audio.name}". Use WebM, Ogg, MP4/M4A, MP3, WAV, FLAC, or AAC.`,
         );
       }
-
-      const base = params.baseUrl.replace(/\/+$/, "");
-      const language: VoiceLanguage = params.language ?? DEFAULT_VOICE_LANGUAGE;
-      const hint = params.hint?.trim() ? params.hint.trim().slice(-300) : null;
-      const customPrompt = params.customPrompt?.trim()
-        ? params.customPrompt.trim().slice(0, 1000)
-        : null;
-      const transcoder =
-        params.transcodeToWav === undefined
-          ? transcodeAudioToWavWithFfmpeg
-          : params.transcodeToWav;
-
-      if (isAudioTranscriptionsModel(params.model)) {
-        const postMultipart = async (audioFile: File, fmt: string) => {
-          const form = new FormData();
-          form.append("file", audioFile, audioFile.name || `recording.${fmt}`);
-          form.append("model", params.model);
-          if (language === "ru" || language === "en") {
-            form.append("language", language);
-          }
-          const combinedPrompt = [customPrompt, hint].filter(Boolean).join(". ");
-          if (combinedPrompt) {
-            form.append("prompt", combinedPrompt.slice(0, 600));
-          }
-          const serialized = new Response(form);
-          const contentType = serialized.headers.get("content-type");
-          const bodyBuf = Buffer.from(await serialized.arrayBuffer());
-          const headers = buildAuthHeaders(params.apiKey, {
-            json: false,
-            clientProfile: params.clientProfile ?? undefined,
-          });
-          if (contentType) {
-            headers["Content-Type"] = contentType;
-          }
-
-          return fetchWithProxy(
-            `${base}/audio/transcriptions`,
-            {
-              method: "POST",
-              headers,
-              body: bodyBuf,
-              signal: params.signal,
-            },
-            params.proxyUrl,
-            params.timeoutMs,
-          );
-        };
-
-        let response = await postMultipart(params.audio, initialFormat);
-        if ((response.status === 400 || response.status === 415) && initialFormat !== "wav") {
-          const errBody = await response.text().catch(() => "");
-          if (
-            /format|codec|decode|unsupported|wav|webm|ogg|mp4|invalid_audio|invalid or damaged|corrupt/i.test(
-              errBody,
-            )
-          ) {
-            const converted = await normalizeAudioToWav(params.audio, initialFormat, transcoder);
-            if (converted.converted) {
-              response = await postMultipart(converted.file, converted.format);
-            } else {
-              throw new OpenAiHttpError(response.status, errBody);
-            }
-          } else {
-            throw new OpenAiHttpError(response.status, errBody);
-          }
-        }
-
-        if (!response.ok) {
-          const body = await response.text().catch(() => "");
-          throw new OpenAiHttpError(response.status, body);
-        }
-
-        const rawBody = await response.text();
-        try {
-          const parsed = JSON.parse(rawBody) as { text?: unknown };
-          if (typeof parsed.text === "string") {
-            return cleanTranscriptText(parsed.text);
-          }
-        } catch {
-          // Plain text response format fallback.
-        }
-        return cleanTranscriptText(rawBody);
-      }
-
-      // Most OpenAI Chat Completions and Omni gateways only accept `wav` or `mp3`
-      // inside `input_audio`, whereas browsers record `webm`/`ogg`/`mp4`.
-      let activeAudio = params.audio;
-      let activeFormat = initialFormat;
-      if (initialFormat !== "wav" && initialFormat !== "mp3") {
-        const preConverted = await normalizeAudioToWav(params.audio, initialFormat, transcoder);
-        activeAudio = preConverted.file;
-        activeFormat = preConverted.format;
-      }
-
-      const { systemPrompt, userPrompt } = buildVoiceChatPrompts(language, hint, customPrompt);
-      const headers = buildAuthHeaders(params.apiKey, {
-        json: true,
-        clientProfile: params.clientProfile ?? undefined,
-      });
-      const endpoint = `${base}/chat/completions`;
-
-      const postChat = async (
-        audioFile: File,
-        fmt: string,
-        includeReasoningEffort: boolean,
-      ) => {
-        const audioBase64 = Buffer.from(await audioFile.arrayBuffer()).toString("base64");
-        const body = JSON.stringify({
-          model: params.model,
-          ...(includeReasoningEffort ? { reasoning_effort: "none" } : {}),
-          temperature: 0,
-          max_tokens: 4096,
-          stream: false,
-          messages: [
-            { role: "system", content: systemPrompt },
-            {
-              role: "user",
-              content: [
-                { type: "text", text: userPrompt },
-                {
-                  type: "input_audio",
-                  input_audio: { data: audioBase64, format: fmt },
-                },
-              ],
-            },
-          ],
-        });
-        return fetchWithProxy(
-          endpoint,
-          {
-            method: "POST",
-            headers,
-            body,
-            signal: params.signal,
-          },
-          params.proxyUrl,
-          params.timeoutMs,
-        );
-      };
-
-      let includeReasoning = true;
-      let response = await postChat(activeAudio, activeFormat, includeReasoning);
-
-      for (let attempt = 0; attempt < 2 && response.status === 400; attempt += 1) {
-        const errBody = await response.text().catch(() => "");
-        if (
-          includeReasoning &&
-          /reasoning_effort|unsupported|unknown.*parameter/i.test(errBody)
-        ) {
-          includeReasoning = false;
-          response = await postChat(activeAudio, activeFormat, includeReasoning);
-          continue;
-        }
-        if (
-          activeFormat !== "wav" &&
-          /deserialize|variant|format|audio|wav|ChatCompletionRequestUserMessageContent|unsupported/i.test(
-            errBody,
-          )
-        ) {
-          const converted = await normalizeAudioToWav(activeAudio, activeFormat, transcoder);
-          if (converted.converted) {
-            activeAudio = converted.file;
-            activeFormat = converted.format;
-            response = await postChat(activeAudio, activeFormat, includeReasoning);
-            continue;
-          }
-        }
-        throw new OpenAiHttpError(response.status, errBody);
-      }
-
-      if (!response.ok) {
-        const body = await response.text().catch(() => "");
-        throw new OpenAiHttpError(response.status, body);
-      }
-
-      const rawText = await response.text();
-      let payload: unknown;
+      const fallbackUrl = resolveDistinctFallbackBaseUrl(params.baseUrl, params.fallbackBaseUrl);
       try {
-        payload = JSON.parse(rawText);
-      } catch {
-        throw new Error("Invalid JSON returned by transcription endpoint.");
+        return await transcribeAudioSingleEndpoint(params);
+      } catch (primaryErr) {
+        if (!fallbackUrl || !shouldFallbackEndpoint(primaryErr, params.signal)) {
+          throw primaryErr;
+        }
+        params.onEndpointFallback?.({
+          fromBaseUrl: params.baseUrl,
+          toBaseUrl: fallbackUrl,
+          reason: formatEndpointFailure(primaryErr),
+        });
+        try {
+          return await transcribeAudioSingleEndpoint({
+            ...params,
+            baseUrl: fallbackUrl,
+            fallbackBaseUrl: null,
+          });
+        } catch (fallbackErr) {
+          if (params.signal?.aborted) throw fallbackErr;
+          throw combineFallbackErrors(primaryErr, fallbackErr);
+        }
       }
-
-      const rec = asRecord(payload);
-      const choices = Array.isArray(rec?.choices) ? rec.choices : [];
-      const firstChoice = asRecord(choices[0]);
-      const message = asRecord(firstChoice?.message);
-      const content = cleanTranscriptText(
-        extractTextContent(message?.content ?? firstChoice?.text),
-      );
-      if (!content && firstChoice?.finish_reason === "length") {
-        throw new Error(
-          "Voice model exhausted completion tokens during reasoning before emitting a transcript.",
-        );
-      }
-      return content;
     },
   };
 }
