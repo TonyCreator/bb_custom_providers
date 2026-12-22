@@ -3,6 +3,7 @@
 import { experimental_Icon as BbIcon } from "@get-bb/plugin-sdk/app";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { toast } from "sonner";
+import { iconRef } from "./components/brand-icons.tsx";
 import { FieldInput, FieldSelect } from "./components/field.tsx";
 import {
   resolveThemeTint,
@@ -446,7 +447,7 @@ export function VoiceTab({
                   style={{ color: resolveThemeTint(activeCustomProvider.iconTint, isDark) }}
                 >
                   <BbIcon
-                    name={`${pluginId}/${activeCustomProvider.iconName}`}
+                    name={iconRef(pluginId, activeCustomProvider.iconName)}
                     className="h-3 w-3"
                     aria-hidden="true"
                   />
@@ -566,7 +567,7 @@ export function VoiceTab({
                       title={selectedProvider.displayName}
                     >
                       <BbIcon
-                        name={`${pluginId}/${selectedProvider.iconName}`}
+                        name={iconRef(pluginId, selectedProvider.iconName)}
                         className="h-4 w-4"
                         aria-hidden="true"
                       />

@@ -24,7 +24,7 @@ const provider = storedProviderConfigSchema.parse({
 });
 
 describe("company logos", () => {
-  for (const iconName of ["brand-cheapvibecode", "brand-xingchi"] as const) {
+  for (const iconName of ["brand-cheapvibecode", "brand-xingchi", "brand-antigravity"] as const) {
     it(`${iconName} preserves company colors without changing provider routing`, () => {
       const branded = buildProviderDeclaration("custom-providers", { ...provider, iconName });
       const generic = buildProviderDeclaration("custom-providers", provider);

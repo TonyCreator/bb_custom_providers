@@ -1,15 +1,35 @@
 // TypeScript | app.tsx | BB frontend entry: nav panel, settings section, brand icons, and colored provider logos
 
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
-import { BRAND_ICONS, brandLogoDataUri } from "./src/app/components/brand-icons.tsx";
+import {
+  AntigravityBrandIcon,
+  BRAND_ICONS,
+  brandLogoDataUri,
+} from "./src/app/components/brand-icons.tsx";
 import { MainPanel } from "./src/app/main-panel.tsx";
 import { SettingsSection } from "./src/app/settings-section.tsx";
 
 const PLUGIN_ID = "custom-providers";
+const ANTIGRAVITY_PROVIDER_IDS = ["acp-antigravity", "acp-antigravity-acp"] as const;
+const ANTIGRAVITY_SHARED_ICON_NAMES = [
+  `${PLUGIN_ID}/antigravity`,
+  "provider-acp/registry-antigravity-acp",
+] as const;
 
 interface ProviderBrand {
   id: string;
   iconName: string;
+}
+
+function cssRule(selectors: readonly string[], dataUri: string): string {
+  return (
+    `${selectors.join(",")}{` +
+    `mask-image:none!important;-webkit-mask-image:none!important;` +
+    `background-color:transparent!important;` +
+    `background-image:url("${dataUri}")!important;` +
+    `background-position:center!important;background-repeat:no-repeat!important;` +
+    `background-size:contain!important;}`
+  );
 }
 
 /**
@@ -19,21 +39,43 @@ interface ProviderBrand {
  */
 function brandLogoCss(providers: readonly ProviderBrand[]): string {
   const rules: string[] = [];
+
+  for (const iconName of Object.keys(BRAND_ICONS)) {
+    const dataUri = brandLogoDataUri(iconName);
+    if (dataUri === null) continue;
+    rules.push(
+      cssRule(
+        [
+          `[data-plugin-icon-asset*="/icons/${iconName}.svg"]`,
+          `[data-icon="${PLUGIN_ID}/${iconName}"]`,
+        ],
+        dataUri,
+      ),
+    );
+  }
+
+  const antigravityUri = brandLogoDataUri("brand-antigravity");
+  if (antigravityUri !== null) {
+    rules.push(
+      cssRule(
+        [
+          ...ANTIGRAVITY_PROVIDER_IDS.map(
+            (providerId) => `[data-provider-logo*="/providers/${providerId}/logo"]`,
+          ),
+          `[data-plugin-icon-asset*="/icons/registry-antigravity-acp.svg"]`,
+          `[data-plugin-icon-asset*="/icons/antigravity.svg"]`,
+          ...ANTIGRAVITY_SHARED_ICON_NAMES.map((name) => `[data-icon="${name}"]`),
+        ],
+        antigravityUri,
+      ),
+    );
+  }
+
   for (const provider of providers) {
     const dataUri = brandLogoDataUri(provider.iconName);
     if (dataUri === null) continue;
-    const selectors = [
-      `[data-provider-logo*="/providers/${provider.id}/logo"]`,
-      `[data-plugin-icon-asset*="/icons/${provider.iconName}.svg"]`,
-      `[data-icon="${PLUGIN_ID}/${provider.iconName}"]`,
-    ];
     rules.push(
-      `${selectors.join(",")}{` +
-        `mask-image:none!important;-webkit-mask-image:none!important;` +
-        `background-color:transparent!important;` +
-        `background-image:url("${dataUri}")!important;` +
-        `background-position:center!important;background-repeat:no-repeat!important;` +
-        `background-size:contain!important;}`,
+      cssRule([`[data-provider-logo*="/providers/${provider.id}/logo"]`], dataUri),
     );
   }
   return rules.join("\n");
@@ -62,6 +104,17 @@ async function readProviders(): Promise<ProviderBrand[]> {
 export default definePluginApp((app) => {
   for (const [name, component] of Object.entries(BRAND_ICONS)) {
     app.experimental_icons.register({ name, component });
+  }
+  for (const name of ANTIGRAVITY_SHARED_ICON_NAMES) {
+    app.experimental_icons.register({ name, component: AntigravityBrandIcon });
+  }
+
+  for (const providerId of ANTIGRAVITY_PROVIDER_IDS) {
+    app.slots.experimental_providerIcon({
+      providerKind: "agent",
+      providerId,
+      icon: AntigravityBrandIcon,
+    });
   }
 
   app.slots.navPanel({
@@ -98,7 +151,12 @@ export default definePluginApp((app) => {
           applied = css;
           style.textContent = css;
         } catch {
-          // Keep the host's masked logos when the provider list is unavailable.
+          // Keep static brand CSS even when the dynamic provider list is unavailable.
+          const fallbackCss = brandLogoCss([]);
+          if (!disposed && fallbackCss !== applied) {
+            applied = fallbackCss;
+            style.textContent = fallbackCss;
+          }
         }
       };
 

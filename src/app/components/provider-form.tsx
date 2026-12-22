@@ -13,6 +13,7 @@ import {
   getBrandLogoByIconName,
   getColorPresetById,
 } from "../../shared/palette.ts";
+import { iconRef } from "./brand-icons.tsx";
 import { CollapsibleSection } from "./collapsible-section.tsx";
 import { FieldInput, FieldSelect } from "./field.tsx";
 import { OpenRouterRoutingSection } from "./openrouter-routing-section.tsx";
@@ -447,7 +448,7 @@ export function ProviderForm({
               style={{ color: resolveThemeTint(headerTint, isDark) }}
               title={headerBrand ? `Логотип: ${headerBrand.label}` : `Иконка: ${headerIconName}`}
             >
-              <BbIcon name={`${pluginId}/${headerIconName}`} className="h-4 w-4" aria-hidden="true" />
+              <BbIcon name={iconRef(pluginId, headerIconName)} className="h-4 w-4" aria-hidden="true" />
             </span>
             <h3 className="truncate text-base font-semibold">
               {mode === "create" ? "Добавить провайдера" : `Редактировать: ${initial?.displayName}`}

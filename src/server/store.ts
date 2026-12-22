@@ -125,6 +125,21 @@ export interface UpdateProxyParams {
   enabled?: boolean;
 }
 
+function detectAutoBrandAppearance(provider: {
+  id: string;
+  displayName: string;
+  baseUrl: string;
+}): { iconName: ProviderIconName; colorId: ColorPresetId } | null {
+  const brand = detectBrandLogo(provider);
+  if (brand) {
+    return { iconName: brand.id, colorId: brand.colorId };
+  }
+  if (/antigravity/i.test(`${provider.id} ${provider.displayName} ${provider.baseUrl}`)) {
+    return { iconName: "brand-antigravity", colorId: "blue" };
+  }
+  return null;
+}
+
 function normalizeOptionalModel(model: string | null | undefined): string | null {
   if (typeof model !== "string") return null;
   const trimmed = model.trim();
@@ -198,14 +213,14 @@ export class PluginStore {
       if (source === "manual" || !isGenericIconName(provider.iconName)) {
         return provider;
       }
-      const brand = detectBrandLogo(provider);
-      if (!brand) {
+      const brand = detectAutoBrandAppearance(provider);
+      if (!brand || provider.iconName === brand.iconName) {
         return provider;
       }
       changed = true;
       return {
         ...provider,
-        iconName: brand.id,
+        iconName: brand.iconName,
         iconColorId: provider.iconColorId ?? brand.colorId,
         iconSource: "auto",
         updatedAt: now,
@@ -278,7 +293,7 @@ export class PluginStore {
   async createProvider(params: CreateProviderParams): Promise<StoredProviderConfig> {
     const now = new Date().toISOString();
     const normalizedBaseUrl = normalizeBaseUrl(params.baseUrl);
-    const brand = detectBrandLogo({
+    const autoAppearance = detectAutoBrandAppearance({
       id: params.id,
       displayName: params.displayName,
       baseUrl: normalizedBaseUrl,
@@ -303,8 +318,8 @@ export class PluginStore {
       titleModel: normalizeOptionalModel(params.titleModel),
       openRouterRouting: normalizeOpenRouterRouting(params.openRouterRouting),
       enabled: params.enabled ?? true,
-      iconName: brand?.id ?? DEFAULT_ICON_NAME,
-      iconColorId: brand?.colorId ?? null,
+      iconName: autoAppearance?.iconName ?? DEFAULT_ICON_NAME,
+      iconColorId: autoAppearance?.colorId ?? null,
       iconSource: "auto",
       verification: createDefaultVerificationState(),
       createdAt: now,
@@ -353,7 +368,7 @@ export class PluginStore {
       currentSource === "auto" &&
       isGenericIconName(current.iconName) &&
       (patch.baseUrl !== undefined || patch.displayName !== undefined)
-        ? detectBrandLogo({
+        ? detectAutoBrandAppearance({
             id: current.id,
             displayName: nextDisplayName,
             baseUrl: nextBaseUrl,
@@ -362,7 +377,7 @@ export class PluginStore {
     const nextIconName =
       patch.iconName !== undefined
         ? patch.iconName
-        : autoDetectedBrand?.id ?? current.iconName;
+        : autoDetectedBrand?.iconName ?? current.iconName;
     const nextIconColorId =
       patch.iconColorId !== undefined
         ? patch.iconColorId
@@ -516,15 +531,15 @@ export class PluginStore {
     const updated: StoredProviderConfig[] = [];
     const now = new Date().toISOString();
     this.state.providers = this.state.providers.map((provider) => {
-      const brand = detectBrandLogo(provider);
+      const brand = detectAutoBrandAppearance(provider);
       if (!brand) return provider;
       const nextColorId = provider.iconColorId ?? brand.colorId;
-      if (provider.iconName === brand.id && provider.iconColorId === nextColorId) {
+      if (provider.iconName === brand.iconName && provider.iconColorId === nextColorId) {
         return provider;
       }
       const next: StoredProviderConfig = {
         ...provider,
-        iconName: brand.id,
+        iconName: brand.iconName,
         iconColorId: nextColorId,
         iconSource: "auto",
         updatedAt: now,

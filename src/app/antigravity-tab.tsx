@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { experimental_Icon as BbIcon } from "@get-bb/plugin-sdk/app";
+import { iconRef } from "./components/brand-icons.tsx";
 import type {
   AntigravityLoginStartView,
   AntigravityConnectDoctorResult,
@@ -111,7 +112,7 @@ export function AntigravityTab({
   return (
     <div className="rounded-xl border border-border bg-card p-4">
       <div className="mb-3 flex flex-wrap items-center gap-3">
-        <BbIcon name={`${pluginId}/antigravity`} className="h-5 w-5" aria-hidden="true" />
+        <BbIcon name={iconRef(pluginId, "brand-antigravity")} className="h-5 w-5" aria-hidden="true" />
         <div className="flex-1">
           <h2 className="text-sm font-semibold">Antigravity ACP</h2>
           <p className="text-xs text-muted-foreground">Один аккаунт Google через официальный CLI agy.</p>
